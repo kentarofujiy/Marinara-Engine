@@ -1,6 +1,6 @@
 // Chat Settings shows the same sections, in the same order, in each chat mode, and each drawer section opens with
-// content and no page error (the settings profiles bar isn't a drawer, so it is only listed). It guards the drawer split into one component per section (#9119, and the plan in
-// .github/plans/chat-settings-drawer-split.md). It covers the sections this fixture turns on; sections that need other
+// content and no page error (the settings profiles bar isn't a drawer, so it is only listed). It guards the drawer split into one component per section (#9119; the rules are in
+// packages/client/.instructions.md § Chat Settings). It covers the sections this fixture turns on; sections that need other
 // data (multiplayer, card field alternatives, scene instructions, a connected chat) need their own tests.
 // A section added or removed on purpose updates its mode's list below. A renamed id is a real change: the id keys
 // each person's remembered open and popped-out state, so a rename resets it.
@@ -140,19 +140,16 @@ async function setActiveChat(page: Page, chatId: string) {
  * Top-level Chat Settings sections in on-screen order; drawers nested inside a section are left out. The settings
  * profiles bar isn't a drawer, so it has its own attribute.
  */
-async function visibleSections(page: Page) {
-  return chatSettingsWindow(page).evaluate((root) => {
+async function visibleSections(page: Page, order: "screen" | "code" = "screen") {
+  return chatSettingsWindow(page).evaluate((root, sortByScreen) => {
     const blocks = Array.from(
       root.querySelectorAll<HTMLElement>("[data-drawer], [data-chat-settings-profiles]"),
     ).filter((element) => !element.parentElement?.closest("[data-drawer]") && element.getClientRects().length > 0);
-    return blocks
-      .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-      .map((element) =>
-        element.hasAttribute("data-chat-settings-profiles")
-          ? "settings-profiles"
-          : element.getAttribute("data-drawer")!,
-      );
-  });
+    if (sortByScreen) blocks.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return blocks.map((element) =>
+      element.hasAttribute("data-chat-settings-profiles") ? "settings-profiles" : element.getAttribute("data-drawer")!,
+    );
+  }, order === "screen");
 }
 
 test("Chat Settings shows every section for each chat mode, in order, and each one opens", async ({
@@ -203,8 +200,21 @@ test("Chat Settings shows every section for each chat mode, in order, and each o
       await expect
         .poll(() => visibleSections(page), { message: `${chat.mode} Chat Settings sections` })
         .toEqual(EXPECTED_SECTIONS[chat.mode]);
+      // Keyboard and screen readers follow the page's code order, so it must match what's on screen.
+      expect(await visibleSections(page, "code"), `${chat.mode} sections in reading order`).toEqual(
+        EXPECTED_SECTIONS[chat.mode],
+      );
+      // The code order alone places the sections this fixture shows; a CSS order on one would let the two drift.
+      const reordered = await settings.evaluate((root) =>
+        Array.from(root.querySelector("[data-chat-control-dock]")!.parentElement!.children)
+          .filter((element) => getComputedStyle(element).order !== "0")
+          .map((element) => element.outerHTML.slice(0, 120)),
+      );
+      expect(reordered, `${chat.mode}: no section is moved by CSS order`).toEqual([]);
 
-      // A section's body only renders while it is open, so open each one and check it has content.
+      // A section's body only renders while it is open, so open each one and check it has content. Each closes again
+      // after its check: a section still loading (its code or its data) grows when it lands, and moves the next
+      // section's header while that one is being clicked.
       for (const id of EXPECTED_SECTIONS[chat.mode].filter((section) => section !== "settings-profiles")) {
         const drawer = settings.locator(`[data-drawer="${id}"]`);
         const toggle = drawerToggle(drawer);
@@ -212,6 +222,8 @@ test("Chat Settings shows every section for each chat mode, in order, and each o
         if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
         await expect(toggle, `${id} opens`).toHaveAttribute("aria-expanded", "true");
         await expect(drawer.locator(":scope > .mari-drawer__body"), `${id} has content`).not.toBeEmpty();
+        await toggle.click();
+        await expect(toggle, `${id} closes`).toHaveAttribute("aria-expanded", "false");
       }
       // Checked again after opening everything, so a section that shows up late fails too.
       expect(await visibleSections(page), `${chat.mode} sections after opening each one`).toEqual(

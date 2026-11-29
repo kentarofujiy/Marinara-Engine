@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Download, Loader2, Plus, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Plus, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import {
   CONVERSATION_SCHEDULE_DAYS,
   type ConversationMessageIntent,
@@ -25,12 +25,15 @@ import {
 import { downloadJsonFile, sanitizeExportFilenamePart } from "../../lib/download-json";
 import { useConnections } from "../../hooks/use-connections";
 import { useChat } from "../../hooks/use-chats";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { ConnectionSelect } from "../connections/ConnectionSelect";
 import {
   filterLanguageGenerationConnections,
   isConnectionFlagTrue,
   type ConnectionProviderLike,
 } from "../../lib/connection-filters";
+import { Select } from "../ui/Select";
+import { Spinner } from "../ui/Spinner";
 
 type CharacterScheduleEditorModalProps = {
   open: boolean;
@@ -369,6 +372,7 @@ export function CharacterScheduleEditorModal({
   const [dayGuidance, setDayGuidance] = useState<Record<string, string>>({});
   const [dayGenerationStatus, setDayGenerationStatus] = useState<Record<string, string>>({});
   const [openStatusMenu, setOpenStatusMenu] = useState<string | null>(null);
+  const statusMenuRef = useRef<HTMLDivElement | null>(null);
   const [tuningOpen, setTuningOpen] = useState(false);
   const [weekGuideOpen, setWeekGuideOpen] = useState(false);
   const [weekDraftMode, setWeekDraftMode] = useState<WeekDraftMode>(() => (schedule ? "adjust" : "rewrite"));
@@ -438,26 +442,7 @@ export function CharacterScheduleEditorModal({
     setGeneratingDay(null);
   }, [characterId, open]);
 
-  useEffect(() => {
-    if (!openStatusMenu) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && target.closest("[data-schedule-status-menu]")) return;
-      setOpenStatusMenu(null);
-    };
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenStatusMenu(null);
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [openStatusMenu]);
+  useDismiss(statusMenuRef, open && openStatusMenu !== null, () => setOpenStatusMenu(null));
 
   const markSummaryStale = () => {
     if (draftRef.current.routineSummary.trim()) setSummaryStale(true);
@@ -889,11 +874,7 @@ export function CharacterScheduleEditorModal({
                   disabled={generationBusy || generationUnavailable}
                   className="inline-flex shrink-0 items-center justify-center gap-1.5 self-end rounded-md bg-[var(--background)] px-3 py-2 text-xs max-sm:min-h-11 max-sm:text-[13px] font-semibold ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {isGeneratingSummary ? (
-                    <Loader2 size="0.75rem" className="animate-spin" />
-                  ) : (
-                    <Sparkles size="0.75rem" />
-                  )}
+                  {isGeneratingSummary ? <Spinner size="sm" /> : <Sparkles size="0.75rem" />}
                   {draft.routineSummary.trim()
                     ? localizeUi("ui.chat.characterscheduleeditormodal.refreshSummary")
                     : localizeUi("ui.chat.characterscheduleeditormodal.generateSummary")}
@@ -1211,20 +1192,22 @@ export function CharacterScheduleEditorModal({
                 })}
               </div>
             </div>
-            <label className="block text-xs max-sm:text-[13px]">
+            <div className="block text-xs max-sm:text-[13px]">
               <span className="mb-1.5 block font-medium">
                 {localizeUi("ui.chat.characterscheduleeditormodal.weekRequests")}
               </span>
-              <select
+              <Select
+                label={localizeUi("ui.chat.characterscheduleeditormodal.weekRequests")}
                 value={weekRequestMode}
-                onChange={(event) => setWeekRequestMode(event.target.value)}
+                options={[
+                  { value: "week", label: localizeUi("ui.chat.characterscheduleeditormodal.wholeWeek") },
+                  { value: "day", label: localizeUi("ui.chat.characterscheduleeditormodal.dayByDay") },
+                ]}
+                onChange={setWeekRequestMode}
                 disabled={generationBusy}
                 className="w-full rounded-md bg-[var(--background)] px-3 py-2 outline-none ring-1 ring-[var(--border)] focus:ring-[var(--primary)] disabled:opacity-60"
-              >
-                <option value="week">{localizeUi("ui.chat.characterscheduleeditormodal.wholeWeek")}</option>
-                <option value="day">{localizeUi("ui.chat.characterscheduleeditormodal.dayByDay")}</option>
-              </select>
-            </label>
+              />
+            </div>
             <p className="text-xs max-sm:text-[13px] text-[var(--muted-foreground)]">
               {localizeUi("ui.chat.characterscheduleeditormodal.dayByDayHint")}
             </p>
@@ -1248,7 +1231,7 @@ export function CharacterScheduleEditorModal({
                 disabled={generationBusy || generationUnavailable}
                 className="inline-flex items-center gap-1.5 rounded-md bg-[var(--background)] px-3 py-2 text-xs max-sm:text-[13px] font-semibold ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {isGeneratingWeek ? <Loader2 size="0.75rem" className="animate-spin" /> : <RefreshCw size="0.75rem" />}
+                {isGeneratingWeek ? <Spinner size="sm" /> : <RefreshCw size="0.75rem" />}
                 {WEEK_DRAFT_MODE_LABELS[weekDraftMode]} {localizeUi("ui.chat.characterscheduleeditormodal.week")}
               </button>
             </div>
@@ -1274,7 +1257,10 @@ export function CharacterScheduleEditorModal({
               <section key={day} className="rounded-lg bg-[var(--secondary)] p-3 ring-1 ring-[var(--border)]">
                 <button
                   type="button"
-                  onClick={() => setExpandedDay(expanded ? null : day)}
+                  onClick={() => {
+                    setOpenStatusMenu(null);
+                    setExpandedDay(expanded ? null : day);
+                  }}
                   className="grid w-full gap-3 text-left md:grid-cols-[8rem_minmax(0,1fr)] md:items-center"
                 >
                   <div className="flex min-w-0 items-center gap-2">
@@ -1328,11 +1314,7 @@ export function CharacterScheduleEditorModal({
                           disabled={generationBusy || generationUnavailable}
                           className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--background)] px-3 py-2 text-xs max-sm:text-[13px] font-semibold ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          {generatingDay === day ? (
-                            <Loader2 size="0.75rem" className="animate-spin" />
-                          ) : (
-                            <RefreshCw size="0.75rem" />
-                          )}
+                          {generatingDay === day ? <Spinner size="sm" /> : <RefreshCw size="0.75rem" />}
                           {localizeUi("ui.agents.secretplotpanel.regenerate")} {day}
                         </button>
                       </div>
@@ -1356,7 +1338,7 @@ export function CharacterScheduleEditorModal({
                               {localizeUi("ui.chat.characterscheduleeditormodal.statusTimeActivity")}
                             </div>
                             <div
-                              data-schedule-status-menu
+                              ref={isStatusMenuOpen ? statusMenuRef : undefined}
                               className="relative flex w-full min-w-0 items-stretch overflow-visible rounded-md bg-[var(--secondary)] ring-1 ring-[var(--border)] transition-colors hover:ring-[var(--border)]/80 focus-within:ring-[var(--primary)]/50"
                             >
                               <button

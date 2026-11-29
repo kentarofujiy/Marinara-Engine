@@ -37,6 +37,22 @@ export const GLOBAL_GALLERY_FILE_RATE_LIMIT = {
   timeWindow: 60_000,
 } as const;
 
+/**
+ * Custom notification sound: the file is read on every notification ping (and a media element may ask for it in
+ * ranges), the status is read when Settings opens, and upload/remove are clicks. One bucket sized for several tabs
+ * pinging at once; a scripted loop meets a wall.
+ */
+export const NOTIFICATION_SOUND_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Status pages poll about once a second during a download or start; sized for a few tabs or devices at once. */
+export const STATUS_POLL_RATE_LIMIT = {
+  max: 600,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
 /** Connection probes can submit credentials and call a paid provider. */
 export const CONNECTION_TEST_RATE_LIMIT = {
   max: 30,
@@ -45,6 +61,12 @@ export const CONNECTION_TEST_RATE_LIMIT = {
 
 /** Quick answers call a model per request; a person asks a few per minute, never in a loop. */
 export const PROFESSOR_MARI_QUICK_RATE_LIMIT = {
+  max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Gallery and Mari image regeneration reads local files, runs sharp, and calls a paid image provider. */
+export const GALLERY_IMAGE_REGENERATE_RATE_LIMIT = {
   max: 30,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
@@ -129,8 +151,26 @@ export const GAME_RULESETS_RATE_LIMIT = {
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
+/** Starting a Clear data run (the progress poll at /admin/expunge/status is not limited). */
+export const ADMIN_EXPUNGE_RATE_LIMIT = {
+  max: 10,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
 export const ADMIN_RESTART_RATE_LIMIT = {
   max: 5,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** Push notification settings: privileged reads and writes of the ntfy address, topic and switches. */
+export const PUSH_NOTIFICATION_SETTINGS_RATE_LIMIT = {
+  max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** A test notification goes out to the ntfy server, so it gets a small allowance of its own. */
+export const PUSH_NOTIFICATION_TEST_RATE_LIMIT = {
+  max: 6,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
@@ -148,6 +188,12 @@ export const EXTENSION_REVISION_HISTORY_RATE_LIMIT = {
 /** Support snapshot of storage residency and package runtimes; a person reads it a few times, not in a loop. */
 export const RUNTIME_DIAGNOSTICS_RATE_LIMIT = {
   max: 30,
+  timeWindow: 60_000,
+} as const satisfies MarinaraRouteRateLimit;
+
+/** The in-app server console polls every few seconds while it is open; leave room for two open tabs. */
+export const SERVER_LOGS_RATE_LIMIT = {
+  max: 120,
   timeWindow: 60_000,
 } as const satisfies MarinaraRouteRateLimit;
 
@@ -267,6 +313,15 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
     pattern: /^\/api\/connections\/[^/]+\/test-image(?:\?|$)/,
     rule: { key: "image-test", limit: 20, windowMs: 60_000 },
   },
+  // The import window polls its progress about once a second; that must not share the start/scan bucket.
+  {
+    pattern: /^\/api\/import\/st-bulk\/status(?:\?|$)/,
+    rule: {
+      key: "bulk-import-status",
+      limit: STATUS_POLL_RATE_LIMIT.max,
+      windowMs: STATUS_POLL_RATE_LIMIT.timeWindow,
+    },
+  },
   { pattern: /^\/api\/import\/st-bulk(?:\/|$)/, rule: { key: "bulk-import", limit: 20, windowMs: 60_000 } },
   {
     pattern: /^\/api\/characters\/[^/]+\/gallery\/bake(?:\?|$)/,
@@ -313,6 +368,10 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
     },
   },
   {
+    pattern: /^\/api\/admin\/(?:expunge|clear-all)(?:\?|$)/,
+    rule: { key: "admin-expunge", limit: ADMIN_EXPUNGE_RATE_LIMIT.max, windowMs: ADMIN_EXPUNGE_RATE_LIMIT.timeWindow },
+  },
+  {
     pattern: /^\/api\/admin\/restart(?:\?|$)/,
     rule: { key: "admin-restart", limit: ADMIN_RESTART_RATE_LIMIT.max, windowMs: ADMIN_RESTART_RATE_LIMIT.timeWindow },
   },
@@ -331,6 +390,10 @@ const ROUTE_RULES: Array<{ pattern: RegExp; rule: RateLimitRule }> = [
       limit: RUNTIME_DIAGNOSTICS_RATE_LIMIT.max,
       windowMs: RUNTIME_DIAGNOSTICS_RATE_LIMIT.timeWindow,
     },
+  },
+  {
+    pattern: /^\/api\/admin\/logs(?:\?|$)/,
+    rule: { key: "server-logs", limit: SERVER_LOGS_RATE_LIMIT.max, windowMs: SERVER_LOGS_RATE_LIMIT.timeWindow },
   },
   {
     pattern: /^\/api\/personal-extensions\/revision-history\/?$/,

@@ -9,6 +9,7 @@
 // ──────────────────────────────────────────────
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { isBackgroundWeatherVersionName, parseBackgroundWeatherVersionName } from "@marinara-engine/shared";
 import { DATA_DIR } from "../../utils/data-dir.js";
 
 const LIBRARY_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"]);
@@ -64,7 +65,54 @@ export function matchLibraryBackgroundForPlace(
   return best?.filename ?? null;
 }
 
-/** The chat background library (data/backgrounds) with each picture's tags. */
+/** Words too common in place names to say which place a picture is. */
+const COMMON_PLACE_WORDS = new Set([
+  "generated",
+  "room",
+  "house",
+  "place",
+  "area",
+  "interior",
+  "exterior",
+  "night",
+  "day",
+]);
+
+function placeWords(text: string): Set<string> {
+  return new Set(
+    normalizePlaceText(text)
+      .split(" ")
+      .filter((word) => word.length >= 4 && !COMMON_PLACE_WORDS.has(word)),
+  );
+}
+
+/**
+ * Library pictures worth looking at for a place no name matched: those sharing the most
+ * words with it (file name and any tag), at most `limit`. None share a word: none returned,
+ * so a library is never looked through blindly.
+ */
+export function libraryBackgroundCandidatesForLocation(
+  location: string | null | undefined,
+  library: ReadonlyArray<{ filename: string; tags?: readonly string[] }>,
+  limit = 4,
+): string[] {
+  const wanted = placeWords(location ?? "");
+  if (wanted.size === 0) return [];
+  const scored: Array<{ filename: string; shared: number }> = [];
+  for (const item of library) {
+    const stem = item.filename.slice(0, item.filename.length - extname(item.filename).length).replace(/[-_]+/gu, " ");
+    const words = placeWords([stem, ...(item.tags ?? [])].join(" "));
+    let shared = 0;
+    for (const word of wanted) if (words.has(word)) shared += 1;
+    if (shared > 0) scored.push({ filename: item.filename, shared });
+  }
+  return scored
+    .sort((a, b) => b.shared - a.shared || a.filename.localeCompare(b.filename))
+    .slice(0, Math.max(0, limit))
+    .map((entry) => entry.filename);
+}
+
+/** The chat background library (data/backgrounds) with each picture's tags; versions left out. */
 export function readBackgroundLibrary(dir = join(DATA_DIR, "backgrounds")): BackgroundLibraryItem[] {
   if (!existsSync(dir)) return [];
   // A missing or malformed meta.json only drops the tags, never the pictures.
@@ -76,8 +124,21 @@ export function readBackgroundLibrary(dir = join(DATA_DIR, "backgrounds")): Back
     /* no tags */
   }
   try {
-    return readdirSync(dir)
-      .filter((file) => LIBRARY_EXTS.has(extname(file).toLowerCase()))
+    const pictures = readdirSync(dir).filter((file) => LIBRARY_EXTS.has(extname(file).toLowerCase()));
+    const stems = new Set(pictures.map((file) => file.slice(0, file.length - extname(file).length)));
+    const tagsOf = (file: string): unknown[] =>
+      Array.isArray(meta[file]?.tags) ? (meta[file]?.tags as unknown[]) : [];
+    // Weather and time of day versions belong to their plain picture, never serve a place themselves.
+    // A name like "cabin--tod-night.png" is a version only when Illustrator recorded it as one or its
+    // plain picture is here; an upload that just happens to be named that way still serves its place.
+    const isVersion = (file: string): boolean => {
+      if (!isBackgroundWeatherVersionName(file)) return false;
+      const tags = tagsOf(file);
+      if (tags.includes("weather version") || tags.includes("time version")) return true;
+      return stems.has(parseBackgroundWeatherVersionName(file).baseStem);
+    };
+    return pictures
+      .filter((file) => !isVersion(file))
       .map((filename) => ({
         filename,
         tags: Array.isArray(meta[filename]?.tags)

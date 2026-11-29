@@ -46,6 +46,7 @@ import {
 } from "../../../packages/server/src/services/generation/illustrator-manual-prompt-generation.js";
 import { buildLegacyDefaultAgentConfigUpdate } from "../../../packages/server/src/services/agents/default-prompt-migration.js";
 import {
+  buildIllustratorPromptSources,
   illustratorPromptRequestsRenderedText,
   illustratorPromptTemplateOwnsComposition,
   mergeIllustratorNegativePrompt,
@@ -60,6 +61,141 @@ import {
 import "../fixtures/regression-agent-definitions.js";
 
 const cases: RegressionCase[] = [
+  {
+    name: "Illustrator injects the campaign style only when neither writer field carries it",
+    run() {
+      const styleProfiles = createDefaultImageStyleProfileSettings();
+      const profile = styleProfiles.profiles.find((entry) => entry.id === "off")!;
+      for (const mode of ["off", "hybrid"] as const) {
+        for (const [style, imagePrompt, gameArtStylePrompt, expectedPrompt, expectedCleanPrompt] of [
+          ["pink lighting", " 1girl, sitting. ", "ink", "ink,  1girl, sitting. ", "ink, 1girl, sitting."],
+          ["warm light", " pink lighting ", "ink", "ink,  pink lighting ", "ink, pink lighting"],
+          ["ink (wash), warm light", " 1girl ", "ink (wash)", " 1girl ", "1girl"],
+          [
+            "ink wash",
+            " 1girl, WATERCOLOR WORLD. ",
+            "  watercolor world  ",
+            " 1girl, WATERCOLOR WORLD. ",
+            "1girl, WATERCOLOR WORLD.",
+          ],
+          [
+            "watercolor world, warm light",
+            " 1girl, sitting. ",
+            " watercolor world ",
+            " 1girl, sitting. ",
+            "1girl, sitting.",
+          ],
+          [
+            "ink wash",
+            " 1girl, sitting. ",
+            " watercolor world ",
+            "watercolor world,  1girl, sitting. ",
+            "watercolor world, 1girl, sitting.",
+          ],
+          ["ink wash", " 1girl, sitting. ", "   ", " 1girl, sitting. ", "1girl, sitting."],
+        ] as const) {
+          const sources = buildIllustratorPromptSources({
+            generatedStyle: style,
+            imagePrompt,
+            gameArtStylePrompt,
+            imagePositivePrompt: "",
+            promptMode: mode,
+          });
+          assert.equal(sources.generatedStyle, style);
+          assert.equal(sources.prompt, mode === "off" ? expectedPrompt : expectedCleanPrompt);
+          if (mode === "off") {
+            const compiled = compileImagePrompt({
+              kind: "illustration",
+              ...sources,
+              styleProfiles,
+              styleProfileId: profile.id,
+            });
+            assert.equal(compiled.prompt, `${style}, ${expectedPrompt}`);
+          }
+        }
+      }
+    },
+  },
+  {
+    name: "Illustrator emits each writer field once while Off preserves authored repeats",
+    run() {
+      const styleProfiles = createDefaultImageStyleProfileSettings();
+      const profile = styleProfiles.profiles.find((entry) => entry.id === "off")!;
+      profile.positiveTags = "permanent style tags, permanent style tags";
+      profile.subjectTags.illustration = "illustration image tags";
+      const style =
+        "2::pov::, 2::over-the-shoulder::, soft dramatic lighting, contrast between warm skin tones and cool dorm lighting, cinematic soft focus, close-up framing, emotionally charged atmosphere, moody shadows, depth of field, bokeh, intimate";
+      const prompt = " 1girl, sitting on mattress, 1girl, sitting on mattress. ";
+      for (const [writerStyle, imagePrompt] of [
+        [style, prompt],
+        [`${style}, ${style}`, prompt],
+        [style, style],
+      ] as const) {
+        const sources = buildIllustratorPromptSources({
+          generatedStyle: writerStyle,
+          imagePrompt,
+          imagePositivePrompt: "",
+          promptMode: "off",
+        });
+        const compiled = compileImagePrompt({
+          kind: "illustration",
+          ...sources,
+          styleProfiles,
+          styleProfileId: profile.id,
+        });
+        assert.equal(
+          compiled.prompt,
+          [profile.positiveTags, profile.subjectTags.illustration, writerStyle, imagePrompt].join(", "),
+        );
+        const fallback = compileImagePrompt({
+          kind: "illustration",
+          ...sources,
+          styleProfiles,
+          styleProfileId: "danbooru",
+        });
+        assert.equal(fallback.prompt.toLowerCase().split("emotionally charged atmosphere").length - 1, 1);
+      }
+    },
+  },
+  {
+    name: "Off grammar retains configured Illustration tags despite template composition hints",
+    run() {
+      const styleProfiles = createDefaultImageStyleProfileSettings();
+      const profile = styleProfiles.profiles.find((entry) => entry.id === "off")!;
+      profile.subjectTags.illustration = " 1boy, 1boy, custom framing. ";
+      for (const template of [
+        "you can optionally do multi-panels",
+        "you can optionally do multiple panels",
+        "Create a single illustration. No panels or speech bubbles.",
+      ]) {
+        assert.equal(illustratorPromptTemplateOwnsComposition(template, "hybrid"), true);
+        assert.equal(illustratorPromptTemplateOwnsComposition(template, "off"), false);
+        const prompt = "1boy, black hair, 1boy, brown hair.";
+        const compiled = compileImagePrompt({
+          kind: "illustration",
+          prompt,
+          styleProfiles,
+          styleProfileId: profile.id,
+          omitProfileSubjectTags: illustratorPromptTemplateOwnsComposition(template, profile.promptMode),
+        });
+        assert.equal(compiled.prompt, `${profile.subjectTags.illustration}, ${prompt}`);
+      }
+    },
+  },
+  {
+    name: "Off grammar preserves Illustrator negatives after compilation for every provider",
+    run() {
+      const negative = " text, text;\nwatermark, watermark.  ";
+      for (const provider of [undefined, { imageService: "novelai" }, { imageService: "comfyui" }]) {
+        assert.equal(
+          mergeIllustratorNegativePrompt("off", "comic panels with captions", negative, "", provider),
+          negative,
+        );
+        assert.equal(mergeIllustratorNegativePrompt("off", "a scene", "", "", provider), "");
+      }
+      assert.notEqual(mergeIllustratorNegativePrompt("hybrid", "a scene", negative), negative);
+    },
+  },
   {
     name: "Illustrator combines every image style with the selected prompt format without replacing its composition",
     run() {
@@ -105,7 +241,11 @@ const cases: RegressionCase[] = [
           );
         }
 
-        const mergedNegative = mergeIllustratorNegativePrompt(compiled.prompt, compiled.negativePrompt);
+        const mergedNegative = mergeIllustratorNegativePrompt(
+          profile.promptMode,
+          compiled.prompt,
+          compiled.negativePrompt,
+        );
         assert.equal(
           mergedNegative
             .split(",")
@@ -131,9 +271,17 @@ const cases: RegressionCase[] = [
       for (const source of [generateRouteSource, retryRouteSource]) {
         assert.match(
           source,
-          /mergeIllustratorNegativePrompt\(\s*compiledPrompt\.prompt,\s*compiledPrompt\.negativePrompt/,
+          /mergeIllustratorNegativePrompt\(\s*compiledPrompt\.profile\.promptMode,\s*compiledPrompt\.prompt,\s*compiledPrompt\.negativePrompt/,
         );
         assert.match(source, /omitProfileSubjectTags:\s*illustratorPromptTemplateOwnsComposition\(/);
+        assert.match(
+          source,
+          /illustratorPromptTemplateOwnsComposition\(\s*imagePromptAgent\?\.(?:resolved\.)?promptTemplate \?\? "",\s*promptMode,/u,
+        );
+        assert.match(
+          source,
+          /illustratorPromptTemplateOwnsComposition\(\s*imagePromptAgent\?\.(?:resolved\.)?promptTemplate \?\? "",\s*findImageStyleProfile\(\s*imageSettings\.styleProfiles,\s*styleProfileId \|\| imageFallback\.imageDefaults\?\.styleProfileId,\s*\)\.promptMode,/u,
+        );
         assert.doesNotMatch(source, /ILLUSTRATOR_TEXT_NEGATIVE_PROMPT/);
       }
 
@@ -145,20 +293,25 @@ const cases: RegressionCase[] = [
         "Expressive lettering and clean readable speech bubbles.",
       ].join(" ");
       assert.equal(illustratorPromptRequestsRenderedText(comicPrompt), true);
-      const comicNegative = mergeIllustratorNegativePrompt(comicPrompt, "unreadable text, broken lettering");
+      const comicNegative = mergeIllustratorNegativePrompt("hybrid", comicPrompt, "unreadable text, broken lettering");
       assert.equal(comicNegative, "unreadable text, broken lettering, watermark, logo, signature");
       assert.doesNotMatch(comicNegative, /dialogue boxes|word balloons|captions|SFX lettering|subtitles/iu);
       assert.equal(
-        mergeIllustratorNegativePrompt(comicPrompt, "text, low quality, unreadable text, watermark", "unreadable text"),
+        mergeIllustratorNegativePrompt(
+          "hybrid",
+          comicPrompt,
+          "text, low quality, unreadable text, watermark",
+          "unreadable text",
+        ),
         "low quality, unreadable text, watermark, logo, signature",
       );
 
       const ordinaryPrompt = "cinematic lakeside portrait, cold moonlight, reeds, detailed faces";
       assert.equal(illustratorPromptRequestsRenderedText(ordinaryPrompt), false);
-      assert.match(mergeIllustratorNegativePrompt(ordinaryPrompt), /speech bubbles/iu);
-      assert.match(mergeIllustratorNegativePrompt(ordinaryPrompt), /SFX lettering/iu);
+      assert.match(mergeIllustratorNegativePrompt("hybrid", ordinaryPrompt), /speech bubbles/iu);
+      assert.match(mergeIllustratorNegativePrompt("hybrid", ordinaryPrompt), /SFX lettering/iu);
       assert.equal(
-        mergeIllustratorNegativePrompt(ordinaryPrompt, "low quality, text, low quality", "text", {
+        mergeIllustratorNegativePrompt("hybrid", ordinaryPrompt, "low quality, text, low quality", "text", {
           imageService: "novelai",
         }),
         "low quality, text",
@@ -167,14 +320,14 @@ const cases: RegressionCase[] = [
       for (const source of [generateRouteSource, retryRouteSource]) {
         assert.match(
           source,
-          /mergeIllustratorNegativePrompt\([\s\S]*?requestedNegativePrompt,\s*imgConnFull,\s*\)/u,
+          /mergeIllustratorNegativePrompt\(\s*compiledPrompt\.profile\.promptMode,[\s\S]*?requestedNegativePrompt,\s*imgConnFull,\s*\)/u,
           "every Illustrator route should identify NovelAI when merging the negative prompt",
         );
         assert.match(source, /imageDefaults:\s*imageFallback\.imageDefaults/u);
         assert.match(source, /fallback:\s*providerAwareImageFallback/u);
         assert.match(
           source,
-          /mergeIllustratorNegativePrompt\([\s\S]{0,500}?requestedNegativePrompt,\s*imageFallback,\s*\)/u,
+          /mergeIllustratorNegativePrompt\(\s*fallbackCompiledPrompt\.profile\.promptMode,[\s\S]{0,500}?requestedNegativePrompt,\s*imageFallback,\s*\)/u,
           "every Illustrator route should compile a provider-aware prompt for its fallback connection",
         );
       }
@@ -197,8 +350,8 @@ const cases: RegressionCase[] = [
       const comicTemplate =
         "Build the prompt as a complete comic page with panel composition, speech bubbles, captions, and SFX lettering.";
 
-      assert.equal(illustratorPromptTemplateOwnsComposition(illustrationTemplate), false);
-      assert.equal(illustratorPromptTemplateOwnsComposition(comicTemplate), true);
+      assert.equal(illustratorPromptTemplateOwnsComposition(illustrationTemplate, profile.promptMode), false);
+      assert.equal(illustratorPromptTemplateOwnsComposition(comicTemplate, profile.promptMode), true);
 
       const compiled = compileImagePrompt({
         kind: "illustration",
@@ -206,7 +359,7 @@ const cases: RegressionCase[] = [
         styleProfiles,
         styleProfileId: profile.id,
         omitProfileStyleText: true,
-        omitProfileSubjectTags: illustratorPromptTemplateOwnsComposition(illustrationTemplate),
+        omitProfileSubjectTags: illustratorPromptTemplateOwnsComposition(illustrationTemplate, profile.promptMode),
       });
       const subjectTags = profile.subjectTags.illustration ?? "";
       assert.match(compiled.prompt, /^masterpiece, best quality, absurdres, anime screencap, detailed eyes,/u);
@@ -648,6 +801,47 @@ const cases: RegressionCase[] = [
       assert.doesNotMatch(toggledReferencePrompt, /SUMMARY_SHIPWRECK_ARC/u);
       assert.match(toggledReferencePrompt, /NOTES_KEEP_IT_RAINY/u);
 
+      // #9426: the manual writer follows the Characters and Persona choice too.
+      const manualCardContext = {
+        ...makeRegressionAgentContext(),
+        characters: [
+          {
+            id: "maren",
+            name: "Maren",
+            description: "MAREN_PRIVATE_CARD",
+            backstory: "MAREN_PRIVATE_BACKSTORY",
+            publicFace: "MAREN_PUBLIC_FACE",
+          },
+          { id: "joss", name: "Joss", description: "JOSS_PRIVATE_CARD" },
+        ],
+        persona: { name: "Ilse", description: "ILSE_PRIVATE_CARD", publicFace: "ILSE_PUBLIC_FACE" },
+      };
+      const manualCardPrompt = (contextSources: Record<string, boolean>, context = manualCardContext) =>
+        buildManualIllustratorPromptMessages({
+          context,
+          contextSize: 2,
+          contextSources: contextSources as any,
+        })
+          .map((message) => message.content)
+          .join("\n");
+      const manualFacePrompt = manualCardPrompt({ charactersPublicFace: true, personaPublicFace: true });
+      assert.match(manualFacePrompt, /<character name="Maren">\nPublic Face: MAREN_PUBLIC_FACE\n<\/character>/u);
+      assert.match(manualFacePrompt, /<user_persona>\nName: Ilse\nPublic Face: ILSE_PUBLIC_FACE\n<\/user_persona>/u);
+      assert.doesNotMatch(manualFacePrompt, /PRIVATE/u);
+      // An empty Public Face sends the name alone.
+      assert.match(manualFacePrompt, /<character name="Joss">\n<\/character>/u);
+      const blankPersonaPrompt = manualCardPrompt(
+        { personaPublicFace: true },
+        { ...manualCardContext, persona: { name: "Ilse", description: "ILSE_PRIVATE_CARD" } },
+      );
+      assert.match(blankPersonaPrompt, /<user_persona>\nName: Ilse\n<\/user_persona>/u);
+      assert.doesNotMatch(blankPersonaPrompt, /PRIVATE/u);
+      const manualOffPrompt = manualCardPrompt({});
+      assert.doesNotMatch(manualOffPrompt, /MAREN_|ILSE_/u, "Off sends neither card");
+      const manualFullPrompt = manualCardPrompt({ characters: true, persona: true });
+      assert.match(manualFullPrompt, /MAREN_PRIVATE_BACKSTORY[\s\S]*ILSE_PRIVATE_CARD/u);
+      assert.doesNotMatch(manualFullPrompt, /PUBLIC_FACE/u);
+
       const macroCapture = makeCapturingProvider(
         JSON.stringify({
           prompt: "A complete three-panel comic page.",
@@ -818,10 +1012,14 @@ const cases: RegressionCase[] = [
         }
       }
 
-      const drawerSource = readFileSync(
-        new URL("../../../packages/client/src/features/chat-settings/ChatSettingsDrawer.tsx", import.meta.url),
-        "utf8",
-      );
+      const roleplayAgentsSource = ["RoleplayAgentsSection.tsx", "GameAgentsSection.tsx", "agents-section-parts.tsx"]
+        .map((name) =>
+          readFileSync(
+            new URL(`../../../packages/client/src/features/chat-settings/agents/${name}`, import.meta.url),
+            "utf8",
+          ),
+        )
+        .join("\n");
       const executorSource = readFileSync(
         new URL("../../../packages/server/src/services/agents/agent-executor.ts", import.meta.url),
         "utf8",
@@ -846,8 +1044,12 @@ const cases: RegressionCase[] = [
         new URL("../../../packages/server/src/routes/backgrounds.routes.ts", import.meta.url),
         "utf8",
       );
-      assert.match(drawerSource, /label=\{localizeUi\("ui\.chat\.chatsettingsdrawer\.generateSceneBackgrounds"\)\}/u);
-      assert.match(drawerSource, /renderIllustratorImageStyleSelect\(\)/u);
+      assert.match(
+        roleplayAgentsSource,
+        /label=\{localizeUi\("ui\.chat\.chatsettingsdrawer\.generateSceneBackgrounds"\)\}/u,
+      );
+      // Roleplay's Illustrator card, which holds the backgrounds switch, shows the image style its backgrounds share.
+      assert.match(roleplayAgentsSource, /renderIllustratorImageStyleSelect\(\{/u);
       assert.match(executorSource, /<illustrator_background_generation enabled="true">/u);
       assert.match(executorSource, /"shouldGenerate" to true/u);
       assert.match(executorSource, /"generateBackground"/u);

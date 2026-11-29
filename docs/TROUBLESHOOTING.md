@@ -5,7 +5,7 @@ Find your symptom, then follow the fix. Most problems clear after you restart Ma
 ## First things to try
 
 1. Hard refresh the page: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> on Windows or Linux, <kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> on a Mac.
-2. Look at the server console (the terminal window that runs Marinara) for red error lines. They usually name the real problem.
+2. Look at the server console (the terminal window that runs Marinara) for red error lines. They usually name the real problem. If the server runs somewhere else (a NAS, a VPS, Docker), open **Settings → Advanced → Open Console** to read the same lines in the app.
 3. To ask for help, turn on **Debug mode** first. See [Get more help](#get-more-help).
 
 ## My character does not reply
@@ -32,10 +32,12 @@ Most often it is one of these three:
 
 More causes:
 
-- **Proxy or tunnel on the same machine.** A reverse proxy or tunnel on the same machine needs the login. Direct Tailscale traffic is trusted by default. Tailscale Serve or Funnel and nginx's default HTTP/1.0 `proxy_pass` count as relayed and need the login. Same-host Docker bridge traffic is trusted only while no login, `IP_ALLOWLIST` or `TRUSTED_AUTH_PROXY` is set.
+- **Proxy or tunnel on the same machine.** A reverse proxy or tunnel on the same machine needs the login, and it must add a forwarding header such as `X-Forwarded-For`. nginx and HAProxy do not add one by default; see [Add a forwarding header](REMOTE_ACCESS.md#add-a-forwarding-header). Direct Tailscale traffic is trusted by default. Tailscale Serve or Funnel count as relayed and need the login. Same-host Docker bridge traffic is trusted only while no login, `IP_ALLOWLIST` or `TRUSTED_AUTH_PROXY` is set.
 - **Custom name for this computer.** A name mapped to `127.0.0.1` in `/etc/hosts` counts as relayed. Use `localhost`, `127.0.0.1`, the machine's hostname or a `*.localhost` name instead.
 - **Too many wrong passwords.** Wait 15 minutes, then sign in. Forgot the password? Run `node scripts/reset-login.mjs` in the Marinara folder on the computer that runs Marinara. In Docker, run `docker exec <container> node scripts/reset-login.mjs`. Restarting the server also lets it try again.
 - **Untrusted request host.** For a public or reverse-proxy domain, add its exact hostname to `TRUSTED_HOSTS` in `.env`. Direct IP addresses stay accepted.
+- **Asked to sign in on a local name.** A device in `IP_ALLOWLIST`, on Tailscale or let in by a [private-network bypass](REMOTE_ACCESS.md#private-network-bypass-reference) flag skips the password only when it opens Marinara by an IP address, this computer's own name or a name in `TRUSTED_HOSTS`. Other `.local`, `.home.arpa` and single-label names need the login. Open Marinara by its IP address, or add the name to `TRUSTED_HOSTS` in `.env`. In Docker, add the LAN name you use. The server log names the device and the name.
+- **Too many wrong admin secrets.** After 10 different wrong admin secrets in 15 minutes, risky actions from that device fail with **429 Too Many Requests**. Wait 15 minutes, or restart the server, then enter the right secret in **Admin Access**.
 - **Risky actions blocked** (backups, clearing data, updates) from that device. On the server's own computer, open **Settings → Advanced → Admin Access** and click **Make admin secret**, or set `ADMIN_SECRET` in the server `.env`. Type the secret into **Admin Access** on the other device and click **Save**.
 
 See [Remote Access](REMOTE_ACCESS.md) and the [FAQ](FAQ.md). If you were locked out after an update, see [Locked out after updating](REMOTE_ACCESS.md#locked-out-after-updating).
@@ -61,6 +63,7 @@ Generation errors show as a toast at the bottom of the screen. It names the reas
 | The model says a parameter is required                                                                | Turn that parameter's switch on.                                                                                                                                                                                                                                                                                              |
 | **This model's chat template needs user and assistant messages to take turns**                        | Some local models, such as Mistral-based models on llama.cpp, need alternating messages. Marinara merges back-to-back messages and retries once. If it persists, set **Post-Processing Messages** to **Single User Message** in **Chat Settings → Advanced Parameters**, or serve the model with a less strict chat template. |
 | **The AI returned an empty response. Try sending your message again.**                                | Send again. If it repeats, try another model or account.                                                                                                                                                                                                                                                                      |
+| **The model declined this request**                                                                   | The model refused to write this reply. In Game Mode, see [The model declines a turn](game/getting-started.md#the-model-declines-a-turn). Elsewhere, retry, then try another model, preset or character card.                                                                                                                  |
 | **A generation is already in progress for this chat**                                                 | A reply is still streaming. Wait, or click **Stop**, then try again.                                                                                                                                                                                                                                                          |
 | **No connections are marked for the random pool**                                                     | Random routing is on but no account is in the pool. Add one, or turn random routing off.                                                                                                                                                                                                                                      |
 | Every message fails with a network error, and your computer reaches the internet only through a proxy | Tell Marinara about the proxy. See [Outbound HTTP proxy](CONFIGURATION.md#outbound-http-proxy).                                                                                                                                                                                                                               |
@@ -220,12 +223,12 @@ The **Built-in model** runs on your computer with no API key. Some error message
 
 ### Memory Recall does not recall anything
 
-**Memory Recall** searches earlier messages and adds the most relevant ones back into the prompt.
+**Memory Recall** searches earlier messages that no longer fit in the prompt and adds the most relevant ones back. While the whole chat fits in the context window, it adds nothing. See [What Memory Recall adds](agents/memory.md#what-memory-recall-adds).
 
 1. Open **Chat Settings → Memory Recall** and confirm **Enable Memory Recall** is on.
 2. Open **Access memories for this chat**. In **Memories for This Chat**, look at each chunk's status.
 3. **Waiting for vector** means the memory is still being processed. Wait, then chat again.
-4. **Embedding unavailable** means no embedding source works. Set up an embedding account, or let the built-in model load. To use one source for every chat, pick it on the **Embeddings** job in the **Jobs** box in **Connections**.
+4. **Embedding unavailable** means no embedding source works. Set up an embedding account, or let the built-in model load. To use one source for every chat, pick it on the **Embeddings** job on the **Jobs** page in **Connections**.
 
 A memory needs at least 5 new messages before it is created. Recall shows only memories that closely match your new message, so it can return nothing even when memories exist.
 
@@ -304,8 +307,8 @@ If the model returns broken JSON (structured text), Marinara opens the **Repair 
 
 ## Voice, calls and TTS
 
-- **Characters do not speak in a call.** The **Voice** job has no model. Open **Connections**, click the **Voice** row in the **Jobs** box, and pick a voice model. Then click its gear and pick a voice. A character with no voice shows as text only.
-- **Speech stops with "No audio after N s".** Your voice server is slower than Marinara waits, which is common for a local server on a laptop. `N` is your current timeout. Raise **Request timeout (seconds)** under **More** in **Voice settings** (the gear on the **Voice** row in the **Jobs** box), or in the **Edit model** window of the audio model the message names. See [Request timeout](media/tts-setup.md#request-timeout).
+- **Characters do not speak in a call.** The **Voice** job has no model. Open **Connections**, click **All jobs**, click **Voice**, and pick a voice model. Then click its gear and pick a voice. A character with no voice shows as text only.
+- **Speech stops with "No audio after N s".** Your voice server is slower than Marinara waits, which is common for a local server on a laptop. `N` is your current timeout. Raise **Request timeout (seconds)** under **More** in **Voice settings** (the gear beside **Voice** on the **Jobs** page), or in the **Edit model** window of the audio model the message names. See [Request timeout](media/tts-setup.md#request-timeout).
 - **The microphone does not work.** Install **Calls** from **Agents → Agent Organizer**. Then open **Connections**, find **Local speech model** in the **On this device** card, choose a Whisper model and click **Download Whisper**. Firefox needs this because it has no browser speech recognition. Uninstalling Calls deletes its Whisper models. You can also use your own server: see [Use your own speech-to-text server](conversation/calls.md#use-your-own-speech-to-text-server).
 - **Local Whisper is disabled in Lite mode.** The lite image cannot run the local speech model. Use a full install.
 
@@ -339,6 +342,15 @@ After a crash or a moved Docker volume, startup can report **The storage writer 
 3. Restart Marinara. Do not remove the `storage` folder or any table files.
 
 Marinara clears a lease left by a crashed process on its own on Linux, Android, containers and Windows when the data folder is on a local drive. The manual step is the fallback for network or shared storage, removable drives, and (on Windows) a computer renamed after the crash.
+
+### Cannot access a network or external folder
+
+Marinara keeps your data only in its data folder, and a SillyTavern folder import reads only from folders the server allows. A network share or another drive works when you set it up in one of these ways:
+
+- **Your data lives on a network share.** Point `DATA_DIR` in `.env` at a folder on the share, then restart Marinara. See [Storage](CONFIGURATION.md#storage). Move the whole data folder: if you link one folder inside it, such as `avatars` or `backgrounds`, to another drive, its images don't load and Marinara answers **Not found** for them.
+- **You import a SillyTavern folder from a share.** A typed path must be inside the home folder of the user that runs the server, or you see **Marinara can only read folders inside your home folder**. On the server's own computer, click **Browse** and pick the folder instead. Or add the folder to `IMPORT_ALLOWED_ROOTS` in `.env`, separated by commas, and restart Marinara. Once that setting is set, only its folders are allowed, even for a picked folder, so add your home folder too if you still import from it.
+- **The in-app folder browser opens your home folder.** It lists only folders inside the home folder, whatever `IMPORT_ALLOWED_ROOTS` says. A link in the home folder that leads outside it counts as outside. For a share outside it, add the share's folder to `IMPORT_ALLOWED_ROOTS` and restart Marinara, then type its path in **SillyTavern folder path**.
+- **The share is disconnected.** Reconnect it before you start Marinara, then retry.
 
 ### Backup or Export returns 403
 

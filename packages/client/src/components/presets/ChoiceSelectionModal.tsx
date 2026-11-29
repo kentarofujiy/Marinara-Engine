@@ -4,6 +4,7 @@
 // to a chat — user picks option(s) per variable.
 // Supports single-select and multi-select modes.
 // ──────────────────────────────────────────────
+import type { ChoiceDisplayMode, ChoiceOptionSort, ChoiceOption } from "@marinara-engine/shared";
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { Modal } from "../ui/Modal";
 import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET } from "../ui/neutral-surface-styles";
@@ -14,6 +15,7 @@ import { arePresetChoiceSelectionsComplete } from "../../lib/preset-choice-selec
 import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { ChoiceOptionsField } from "./ChoiceOptionsField";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
 
 interface ChoiceSelectionModalProps {
   open: boolean;
@@ -26,15 +28,6 @@ interface ChoiceSelectionModalProps {
   existingChoices?: Record<string, string | string[]>;
   chatFloatingPanel?: boolean;
 }
-
-interface ChoiceOption {
-  id: string;
-  label: string;
-  value: string;
-}
-
-type ChoiceDisplayMode = "auto" | "buttons" | "listbox";
-type ChoiceOptionSort = "manual" | "alphabetical";
 
 interface VariableData {
   id: string;
@@ -234,7 +227,7 @@ function ChatChoiceSelectionModal({
       {variables.length === 0 ? (
         isLoading ? (
           <div className="flex items-center justify-center p-8">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--primary)] border-t-transparent" />
+            <Spinner size="lg" className="text-[var(--primary)]" />
           </div>
         ) : null
       ) : (

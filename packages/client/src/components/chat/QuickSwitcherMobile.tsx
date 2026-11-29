@@ -10,7 +10,7 @@ import { openAddConnection } from "../../lib/add-connection";
 import { useState, useRef, useCallback, useMemo } from "react";
 import { ChevronUp, Link, CircleUser } from "lucide-react";
 import { Modal } from "../ui/Modal";
-import { useCharacters } from "../../hooks/use-characters";
+import { useCharacterListRows } from "../../hooks/use-characters";
 import { useUpdateChat, useChat } from "../../hooks/use-chats";
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
@@ -28,7 +28,7 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
   const [tab, setTab] = useState<"connections" | "personas">("connections");
   const btnRef = useRef<HTMLButtonElement>(null);
   const activeChatId = useChatStore((s) => s.activeChatId);
-  const { data: rawCharacters } = useCharacters();
+  const { data: rawCharacters } = useCharacterListRows();
   const { data: chat } = useChat(activeChatId);
   const updateChat = useUpdateChat();
   const chatPick = useChatModelPick(activeChatId);
@@ -103,7 +103,7 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
           opaque
           chatFloatingPanel
           restoreFocusRef={btnRef}
-          panelClassName="max-sm:h-[calc(100dvh-1.5rem)] max-sm:min-h-0"
+          panelClassName="max-sm:h-[calc(var(--mari-visual-viewport-height,100dvh)-1.5rem)] max-sm:min-h-0"
           contentClassName="flex flex-col overflow-hidden !p-0"
         >
           <div data-quick-switcher-mobile-menu className="flex min-h-0 flex-1 flex-col">

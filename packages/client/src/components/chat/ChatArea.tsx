@@ -59,9 +59,12 @@ import { useKeepLatestChatMessageVisible } from "../../hooks/use-visual-viewport
 import { useChatOpeningScroll } from "../../hooks/use-chat-opening-scroll";
 import { api, ApiError, isRequestTimeoutError } from "../../lib/api-client";
 import { getChatDisplayName, getConnectedChatDisplayName, parseChatMetadata } from "../../lib/chat-display";
-import { getChatCharacterIds } from "../../lib/chat-macros";
+import { getChatCharacterIds, resolveSpokenMessageMacros } from "../../lib/chat-macros";
+import { readChatVariables } from "../../lib/state-editor/chat-variables-editor-source";
+import { usePresetVariablesResolver } from "../../hooks/use-message-preset-variables";
 import { resolveSpriteExpression } from "../../lib/sprite-expression-match";
 import { parseCharacterDisplayData } from "../../lib/character-display";
+import { isModalOverlayOpen } from "../../lib/layer-stack";
 import { showChoiceDialog, showConfirmDialog } from "../../lib/app-dialogs";
 import { parseMessageExtraRecord } from "../../lib/chat-message-extra";
 import { trimInactiveMessagePageCaches } from "../../lib/message-page-cache";
@@ -71,6 +74,8 @@ import {
   resolveSpriteExpressionState,
 } from "../../lib/sprite-expression-state";
 import { chatBackgroundMetadataToUrl, chatBackgroundUrlToMetadata } from "../../lib/backgrounds";
+import { useLocationBackgroundPinFollower } from "../../hooks/use-location-background-pins";
+import { useChatGalleryBackgroundPins } from "../../hooks/use-chat-gallery-owners";
 import { useGameStateStore } from "../../stores/game-state.store";
 import { toast } from "sonner";
 import { Check, X } from "lucide-react";
@@ -197,6 +202,8 @@ import { ChatHelpOverlay } from "./ChatHelpOverlay";
 import { CHAT_SETTINGS_WINDOW_ID, useFloatingWindowStore } from "../../stores/floating-window.store";
 import { useCombatScreenStore } from "../../stores/combat-screen.store";
 import { readChatHelpMode } from "../../lib/chat-help-events";
+import { useStableCallback } from "../../hooks/use-stable-callback";
+import { Spinner } from "../ui/Spinner";
 
 export type { CharacterMap };
 
@@ -538,9 +545,7 @@ function ChatOpeningState({
       className="mari-app-background-paint flex flex-1 items-center justify-center overflow-hidden p-6"
     >
       <div className="flex flex-col items-center gap-3 text-center">
-        {!hasOpenError && (
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[var(--border)] border-t-[var(--primary)]" />
-        )}
+        {!hasOpenError && <Spinner size="lg" className="h-7 w-7 text-[var(--primary)]" />}
         <div className="space-y-1">
           <p className="text-sm font-medium text-[var(--foreground)]">
             {hasOpenError
@@ -1163,8 +1168,18 @@ const LocalChatArea = memo(function LocalChatArea({
     [activeChatId, retryAgents],
   );
   const handleIllustrate = useCallback(
-    (prompt?: string, messageRange?: [string, string]) => {
+    (prompt?: string, messageRange?: [string, string], promptTemplateId?: string) => {
       if (!activeChatId) return;
+      // /illustrate template=…: that Prompt Mode writes the prompt this once, with the typed text as its guidance.
+      // References follow the chat's switches, and a prompt review comes from the server after the writer runs.
+      if (promptTemplateId) {
+        return retryAgents(activeChatId, ["illustrator"], {
+          illustratorRetryTargets: ["illustration"],
+          illustratorMessageRange: messageRange,
+          agentPromptTemplateIds: { illustrator: promptTemplateId },
+          ...(prompt ? { illustratorRequest: prompt } : {}),
+        }).then(() => undefined);
+      }
       const resultData = { prompt, characters: [] };
       if (prompt && useUIStore.getState().reviewImagePromptsBeforeSend) {
         setIllustratorPromptReview({
@@ -2185,6 +2200,34 @@ const LocalChatArea = memo(function LocalChatArea({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatBackground, chat?.id, pendingNewChatSetupId]);
 
+  // Pinned places (Chat settings > Background): arriving at one shows its picture.
+  const pinCharacterNames = useMemo(
+    () => chatCharIds.map((id) => characterMap.get(id)?.name).filter((name): name is string => !!name),
+    [chatCharIds, characterMap],
+  );
+  // Who wrote the message the World State belongs to: "my bedroom" in John's reply is John's.
+  const trackedMessageId = useGameStateStore((state) =>
+    state.current?.chatId === chat?.id ? (state.current?.messageId ?? null) : null,
+  );
+  const trackedMessage = trackedMessageId ? messages?.find((message) => message.id === trackedMessageId) : undefined;
+  const pinSpeakerName = !trackedMessage
+    ? null
+    : trackedMessage.role === "user"
+      ? (personaInfo?.name ?? null)
+      : trackedMessage.characterId
+        ? (characterMap.get(trackedMessage.characterId)?.name ?? null)
+        : null;
+  const galleryBackgroundPins = useChatGalleryBackgroundPins(chat?.mode === "roleplay" ? chat : null);
+  useLocationBackgroundPinFollower({
+    chatId: chat?.id ?? null,
+    chatMode: chat?.mode,
+    chatMetadata: chat?.metadata,
+    userName: personaInfo?.name ?? null,
+    characterNames: pinCharacterNames,
+    speakerName: pinSpeakerName,
+    galleryPins: galleryBackgroundPins,
+  });
+
   const expressionSaveTimer = useRef<ReturnType<typeof setTimeout>>(null);
   const pendingExpressions = useRef<Record<string, string>>(spriteExpressions);
   const pendingSpritePlacements = useRef<Record<string, SpritePlacement>>(spritePlacements);
@@ -2968,7 +3011,7 @@ const LocalChatArea = memo(function LocalChatArea({
     [updateMessageExtra],
   );
 
-  const handleBranch = useCallback(
+  const handleBranchLatest = useCallback(
     async (messageId: string) => {
       const chatId = activeChatId;
       if (!chatId || branchChat.isPending || branchPendingRef.current) return;
@@ -3007,6 +3050,8 @@ const LocalChatArea = memo(function LocalChatArea({
     },
     [activeChatId, branchChat, localizeUi],
   );
+  // Stable for the memoized message rows: branchChat is a new object every render.
+  const handleBranch = useStableCallback(handleBranchLatest);
 
   const handleCloneSceneFromHere = useCallback(
     (messageId: string) => {
@@ -3045,7 +3090,7 @@ const LocalChatArea = memo(function LocalChatArea({
   // Peek prompt state
   const [peekPromptData, setPeekPromptData] = useState<PeekPromptData | null>(null);
 
-  const handlePeekPrompt = useCallback(
+  const handlePeekPromptLatest = useCallback(
     (messageId?: string) => {
       if (!activeChatId) return;
       peekPrompt.mutate(messageId ? { chatId: activeChatId, messageId } : activeChatId, {
@@ -3087,6 +3132,8 @@ const LocalChatArea = memo(function LocalChatArea({
     },
     [activeChatId, chatMeta.groupChatMode, checkMessage, handleReplyCheckupLink, messages, peekPrompt],
   );
+  // Stable for the memoized message rows: peekPrompt is a new object every render.
+  const handlePeekPrompt = useStableCallback(handlePeekPromptLatest);
 
   // R2: only the newest reply gets the quiet line, and only for facts about the reply itself.
   const replyCheckup = useMemo(() => {
@@ -3275,7 +3322,8 @@ const LocalChatArea = memo(function LocalChatArea({
     if (!supportsMode) return;
 
     const handleArrowUp = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || (isModalOverlayOpen() && document.querySelector('.mari-modal[aria-modal="true"]')))
+        return;
       if (event.key !== "ArrowUp") return;
       if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (!latestMessageForEdit) return;
@@ -3292,6 +3340,7 @@ const LocalChatArea = memo(function LocalChatArea({
         } else if (
           target.tagName === "INPUT" ||
           target.tagName === "SELECT" ||
+          target.getAttribute("role") === "combobox" ||
           target.getAttribute("contenteditable") === "true"
         ) {
           return;
@@ -3578,6 +3627,7 @@ const LocalChatArea = memo(function LocalChatArea({
     window.addEventListener("marinara:generation-error", handleGenerationError);
     return () => window.removeEventListener("marinara:generation-error", handleGenerationError);
   }, []);
+  const resolvePresetVariables = usePresetVariablesResolver();
   const runTTSAutoplayMessage = useCallback(
     async (
       lastMsg: TTSAutoplayMessage,
@@ -3623,7 +3673,19 @@ const LocalChatArea = memo(function LocalChatArea({
         const visualNovel =
           mode === "roleplay" &&
           (chatMeta.roleplayDisplayStyle ?? useUIStore.getState().roleplayDisplayStyle) === "visual-novel";
+        const chatMetadata = (chat as unknown as { metadata?: unknown } | null)?.metadata;
+        const chatVariables = readChatVariables(chatMetadata);
         const requestsFor = async (message: TTSAutoplayMessage) => {
+          // Read the message as the chat shows it: {{user}}, {{char}} and the other macros resolved.
+          const text = resolveSpokenMessageMacros(message, {
+            mode,
+            characters: characterMap,
+            chatCharacterIds: chatCharIds,
+            persona: personaInfo,
+            chatMetadata,
+            chatVariables,
+            presetVariables: resolvePresetVariables(`${message.id}:${message.activeSwipeIndex ?? 0}`),
+          });
           const persona = resolveTTSMessagePersona(message, personaInfo);
           const ownUserMessage = message.role === "user";
           const fallbackSpeaker = ownUserMessage
@@ -3641,7 +3703,7 @@ const LocalChatArea = memo(function LocalChatArea({
           if (mode === "roleplay" && cfg.roleplaySpeakerExtractorEnabled && !ownUserMessage) {
             try {
               const extracted = await extractRoleplayTTSSpeakers({
-                message: filterTTSText(message.content, cfg),
+                message: filterTTSText(text, cfg),
                 group: getChatDisplayName(chat) || characterNames.join(", "),
                 user: personaInfo?.name || "User",
                 characters: characterNames,
@@ -3660,7 +3722,7 @@ const LocalChatArea = memo(function LocalChatArea({
             } catch (error) {
               console.warn("[TTS] Roleplay speaker extractor failed; using standard autoplay.", error);
               requests = buildTTSVoiceRequests(
-                message.content,
+                text,
                 cfg,
                 fallbackSpeaker,
                 fallbackId,
@@ -3671,7 +3733,7 @@ const LocalChatArea = memo(function LocalChatArea({
             }
           } else {
             requests = buildTTSVoiceRequests(
-              message.content,
+              text,
               cfg,
               fallbackSpeaker,
               fallbackId,
@@ -3680,7 +3742,7 @@ const LocalChatArea = memo(function LocalChatArea({
               ambiguousSpeaker,
             );
           }
-          return visualNovel ? withRoleplayTTSParagraphs(requests, message.content, cfg) : requests;
+          return visualNovel ? withRoleplayTTSParagraphs(requests, text, cfg) : requests;
         };
         // A reply split at scene breaks (#7481) is read part by part, in order, as one sequence. Its parts are
         // prepared at once so playback doesn't wait one round trip per part.
@@ -3721,7 +3783,16 @@ const LocalChatArea = memo(function LocalChatArea({
         announceVoice(false);
       }
     },
-    [characterMap, characterNames, chat, chatMeta.roleplayDisplayStyle, personaInfo, ttsLineVolume],
+    [
+      characterMap,
+      characterNames,
+      chat,
+      chatCharIds,
+      chatMeta.roleplayDisplayStyle,
+      personaInfo,
+      resolvePresetVariables,
+      ttsLineVolume,
+    ],
   );
   const speakTTSAutoplayMessage = useCallback(
     (

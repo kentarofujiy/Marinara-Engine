@@ -7,7 +7,12 @@ import {
 // ──────────────────────────────────────────────
 // Import: Marinara Engine native format (.marinara.json)
 // ──────────────────────────────────────────────
-import type { GalleryTagKind } from "@marinara-engine/shared";
+import {
+  parseChatImageGenerationRecord,
+  normalizeGalleryDescription,
+  type ChatImageGenerationRecord,
+  type GalleryTagKind,
+} from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { readGalleryTagPayload } from "../image/gallery-tag-payload.js";
 import { inArray } from "../../db/file-query.js";
@@ -52,7 +57,7 @@ import { resolveLorebookEntryRole } from "./lorebook-role.js";
 import { access, mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { DATA_DIR } from "../../utils/data-dir.js";
-import { assertInsideDir, extensionFromImageMime, isAllowedImageBuffer } from "../../utils/security.js";
+import { extensionFromImageMime, isAllowedImageBuffer, resolveInside } from "../../utils/security.js";
 import { logger } from "../../lib/logger.js";
 import { removeUnattachedAvatarFile } from "../image/avatar-file-lifecycle.js";
 import { encodePersonaCreate } from "../personas/persona-projector.js";
@@ -141,7 +146,7 @@ async function saveAvatarFromDataUrl(dataUrl: unknown, prefix: string, id: strin
   const avatarsDir = join(DATA_DIR, "avatars");
   await mkdir(avatarsDir, { recursive: true });
   const filename = `${prefix}-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${decoded.ext}`;
-  const filepath = assertInsideDir(avatarsDir, join(avatarsDir, filename));
+  const filepath = resolveInside(avatarsDir, filename);
   try {
     await writeFile(filepath, decoded.buffer);
   } catch (error) {
@@ -247,7 +252,7 @@ export async function restoreSprites(sprites: unknown, id: string, catalog?: unk
     }
     usedNames.add(safeName);
     try {
-      const filepath = assertInsideDir(dir, join(dir, safeName));
+      const filepath = resolveInside(dir, safeName);
       await writeFile(filepath, decoded.buffer);
       restored.set(rawName.replace(/\.[^.]+$/, ""), safeName.replace(/\.[^.]+$/, ""));
     } catch (err) {
@@ -283,12 +288,17 @@ async function restoreOwnerGallery(
   createImage: (input: {
     filePath: string;
     prompt: string;
+    generation?: ChatImageGenerationRecord | null;
+    variantGroupId?: string | null;
+    variantSelected?: number;
+    createdAt?: string;
     provider: string;
     model: string;
     width?: number;
     height?: number;
     customKind?: GalleryTagKind;
     customName?: string | null;
+    description?: string | null;
   }) => Promise<{ id: string } | null>,
 ): Promise<string | null> {
   if (!Array.isArray(gallery) || gallery.length === 0) return null;
@@ -340,16 +350,24 @@ async function restoreOwnerGallery(
       }
     }
     try {
-      const filepath = assertInsideDir(dir, join(dir, safeFilename));
+      const filepath = resolveInside(dir, safeFilename);
       await writeFile(filepath, decoded.buffer);
       const restored = await createImage({
         filePath: `${ownerFolder}/${ownerId}/${safeFilename}`,
         prompt: typeof entry.prompt === "string" ? entry.prompt : "",
+        generation: parseChatImageGenerationRecord(entry.generation),
+        variantGroupId: typeof entry.variantGroupId === "string" ? entry.variantGroupId : null,
+        variantSelected: entry.variantSelected === 1 ? 1 : 0,
+        createdAt:
+          typeof entry.createdAt === "string" && Number.isFinite(Date.parse(entry.createdAt))
+            ? entry.createdAt
+            : undefined,
         provider: typeof entry.provider === "string" ? entry.provider : "",
         model: typeof entry.model === "string" ? entry.model : "",
         width: typeof entry.width === "number" ? entry.width : undefined,
         height: typeof entry.height === "number" ? entry.height : undefined,
         ...restoredGalleryTag(entry),
+        description: normalizeGalleryDescription(entry.description),
       });
       if (entry.isCharacterSheet === true && restored) characterSheetImageId = restored.id;
     } catch {
@@ -715,6 +733,7 @@ async function importPersona(data: unknown, db: DB) {
     "scenario",
     "backstory",
     "appearance",
+    "publicFace",
     "nameColor",
     "dialogueColor",
     "boxColor",
@@ -820,7 +839,9 @@ async function importLorebookPayload(data: unknown, db: DB) {
         entryLimit: Number(lb.entryLimit ?? 100),
         recursiveScanning: Boolean(lb.recursiveScanning),
         maxRecursionDepth: Number(lb.maxRecursionDepth ?? 3),
-        excludeFromVectorization: Boolean(lb.excludeFromVectorization),
+        // A file without the flag gets the new-lorebook default (Settings > Advanced > Features).
+        excludeFromVectorization:
+          lb.excludeFromVectorization == null ? undefined : Boolean(lb.excludeFromVectorization),
         vectorQueryDepth: Number(lb.vectorQueryDepth ?? 10),
         vectorIncludeAssistant: lb.vectorIncludeAssistant === true,
         vectorScoreThreshold: Number(lb.vectorScoreThreshold ?? 0.3),

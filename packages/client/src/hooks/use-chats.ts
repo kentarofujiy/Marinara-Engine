@@ -1,7 +1,7 @@
 // ──────────────────────────────────────────────
 // React Query: Chat hooks
 // ──────────────────────────────────────────────
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import {
   infiniteQueryOptions,
@@ -25,9 +25,10 @@ import { useEncounterStore } from "../stores/encounter.store";
 import { useUIStore } from "../stores/ui.store";
 import { clearBrowserRuntimeCaches } from "../lib/browser-runtime";
 import {
+  deletesAfterFetch,
+  onTranscriptFetched,
   removeMessagesFromPages,
   shouldRefetchMessagesOnReconnect,
-  stillHiddenDeletes,
   type ConfirmedDelete,
 } from "../lib/message-page-cache";
 import { normalizeHydratedMessage } from "../lib/message-hydration";
@@ -62,6 +63,7 @@ import type {
   HomeFeedSnapshot,
   ChatPersonaAttributionsSummary,
   ReassignMessagePersonaInput,
+  PeekPromptMessage,
 } from "@marinara-engine/shared";
 
 import { useRollingBackfillStore } from "../stores/backfill.store";
@@ -86,6 +88,11 @@ export const chatKeys = {
   group: (groupId: string) => [...chatKeys.all, "group", groupId] as const,
   /** Under `group`, so anything that invalidates a group (branching, deleting) redraws its graph too. */
   branchGraph: (groupId: string) => [...chatKeys.group(groupId), "branchGraph"] as const,
+};
+
+export const conversationStatusKeys = {
+  all: ["conversation-status"] as const,
+  detail: (chatId: string) => [...conversationStatusKeys.all, chatId] as const,
 };
 
 const RECENT_MESSAGE_CONTENT_EDIT_TTL_MS = 5 * 60 * 1000;
@@ -171,24 +178,57 @@ function deletedMessageIds(variables: unknown): string[] {
 /** Messages the server deleted, per chat, with the time the delete was confirmed. */
 const useDeletedMessages = create<{ byChat: Record<string, ConfirmedDelete[]> }>(() => ({ byChat: {} }));
 
+/** Per chat, when the newest transcript fetch started, and when the newest Load more did. */
+const transcriptFetchStarts = new Map<string, number>();
+const loadMoreStarts = new Map<string, number>();
+const watchedQueryClients = new WeakSet<QueryClient>();
+
 /**
- * The server deleted them: hide them on read until a transcript fetch newer than the delete lands, and
- * refetch in the background. The cached pages are never shortened, so Load more keeps the real oldest page.
+ * Ends the deletes a landed transcript fetch shows were restored. Only what the fetch brought from the server
+ * counts: a hand-made cache write (a saved stream part, an edit) says nothing about what the server still has.
+ */
+function watchTranscriptFetches(qc: QueryClient) {
+  if (watchedQueryClients.has(qc)) return;
+  watchedQueryClients.add(qc);
+  onTranscriptFetched(qc, (chatId, fetchedIds, loadMore) => {
+    const deletes = useDeletedMessages.getState().byChat[chatId];
+    if (!deletes?.length) return;
+    const startedAt = (loadMore ? loadMoreStarts : transcriptFetchStarts).get(chatId) ?? 0;
+    const kept = deletesAfterFetch(deletes, startedAt, fetchedIds);
+    if (kept.length === deletes.length) return;
+    useDeletedMessages.setState((state) => ({ byChat: { ...state.byChat, [chatId]: kept } }));
+  });
+}
+
+/**
+ * The server deleted them: hide them on read, and keep local copies saved earlier from writing them back,
+ * until a transcript fetch that started after the delete shows them again (a trash restore). Refetches in the
+ * background. The cached pages are never shortened, so Load more keeps the real oldest page.
  */
 function settleDeletedMessages(qc: QueryClient, chatId: string, messageIds: string[]) {
+  watchTranscriptFetches(qc);
   const at = Date.now();
-  const dataUpdatedAt = qc.getQueryState(chatKeys.messages(chatId))?.dataUpdatedAt ?? 0;
   useDeletedMessages.setState((state) => ({
-    byChat: {
-      ...state.byChat,
-      // Entries older than the cached data no longer hide anything, so drop them here.
-      [chatId]: [
-        ...(state.byChat[chatId] ?? []).filter((entry) => entry.at > dataUpdatedAt),
-        ...messageIds.map((id) => ({ id, at })),
-      ],
-    },
+    byChat: { ...state.byChat, [chatId]: [...(state.byChat[chatId] ?? []), ...messageIds.map((id) => ({ id, at }))] },
   }));
   void qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
+}
+
+/** Ids the transcript hides on read: deletes still pending, and confirmed ones. */
+export function getHiddenMessageIds(qc: QueryClient, chatId: string): Set<string> {
+  const pending = qc
+    .getMutationCache()
+    .findAll({ mutationKey: chatMessageDeleteKey(chatId), status: "pending" })
+    .flatMap((mutation) => deletedMessageIds(mutation.state.variables));
+  const confirmed = (useDeletedMessages.getState().byChat[chatId] ?? []).map((entry) => entry.id);
+  return new Set([...pending, ...confirmed]);
+}
+
+/** The cached transcript as the chat shows it, without the messages it hides on read. */
+export function getShownCachedMessages(qc: QueryClient, chatId: string): Message[] {
+  const hidden = getHiddenMessageIds(qc, chatId);
+  const messages = qc.getQueryData<InfiniteData<Message[]>>(chatKeys.messages(chatId))?.pages.flat() ?? [];
+  return hidden.size ? messages.filter((message) => !hidden.has(message.id)) : messages;
 }
 
 export function rememberRecentMessageContentEdit(
@@ -403,6 +443,8 @@ function chatMessagesQueryOptions(chatId: string, pageSize: number) {
   return infiniteQueryOptions({
     queryKey: chatKeys.messages(chatId),
     queryFn: ({ pageParam, signal }) => {
+      // A fetch (or refetch) starts from the newest page; Load more only adds older ones.
+      (pageParam ? loadMoreStarts : transcriptFetchStarts).set(chatId, Date.now());
       const params = new URLSearchParams();
       if (pageSize > 0) params.set("limit", String(pageSize));
       if (pageParam) params.set("before", pageParam);
@@ -497,12 +539,11 @@ export function useChatMessages(chatId: string | null, pageSize: number = 0, ena
   const pendingDeleteKey = pendingDeleteIds.join(",");
   const hidePendingDeletes = useCallback(
     (data: InfiniteData<Message[]>) => {
-      const dataUpdatedAt = queryClient.getQueryState(chatKeys.messages(chatId ?? ""))?.dataUpdatedAt ?? 0;
       const pending = pendingDeleteKey ? pendingDeleteKey.split(",") : [];
-      const hidden = [...pending, ...stillHiddenDeletes(confirmedDeletes ?? [], dataUpdatedAt)];
+      const hidden = [...pending, ...(confirmedDeletes ?? []).map((entry) => entry.id)];
       return hidden.length ? (removeMessagesFromPages(data, hidden) ?? data) : data;
     },
-    [pendingDeleteKey, confirmedDeletes, chatId, queryClient],
+    [pendingDeleteKey, confirmedDeletes],
   );
   const query = useInfiniteQuery({
     ...chatMessagesQueryOptions(chatId ?? "", pageSize),
@@ -577,12 +618,15 @@ export function useChatMessageSearchSource(chatId: string | null, enabled: boole
  * Professor Mari's own conversations. They are ordinary chats behind an internal
  * marker, so they are absent from the normal chat list and need their own read.
  */
+/** Shared with the omnibar host, which fetches it while idle so Search's Continue row is complete on open. */
+export const professorMariChatsQuery = {
+  queryKey: chatKeys.professorMari(),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.get<Chat[]>("/chats/internal/professor-mari/chats", { signal }),
+  staleTime: 30_000,
+};
+
 export function useProfessorMariChats() {
-  return useQuery({
-    queryKey: chatKeys.professorMari(),
-    queryFn: ({ signal }) => api.get<Chat[]>("/chats/internal/professor-mari/chats", { signal }),
-    staleTime: 30_000,
-  });
+  return useQuery(professorMariChatsQuery);
 }
 
 /** Older Roleplay messages no summary covers yet, which the next prompt still sends past the recent tail. */
@@ -630,6 +674,16 @@ export function useClearChatMemories(chatId: string | null) {
     onSuccess: () => {
       if (chatId) qc.invalidateQueries({ queryKey: chatKeys.memories(chatId) });
     },
+  });
+}
+
+/** Whether this chat's memories are embedded by Marinara's own (English-only) search model. */
+export function useChatMemoryEmbeddingSource(chatId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: [...chatKeys.memories(chatId ?? ""), "embedding-source"],
+    queryFn: () => api.get<{ ownSearch: boolean; model: string | null }>(`/chats/${chatId}/memories/embedding-source`),
+    enabled: !!chatId && enabled,
+    staleTime: 30_000,
   });
 }
 
@@ -1921,7 +1975,7 @@ export function usePeekPrompt() {
       const messageId = typeof request === "string" ? undefined : request.messageId;
       const current = typeof request !== "string" && request.current === true;
       return api.post<{
-        messages: Array<{ role: string; content: string }>;
+        messages: PeekPromptMessage[];
         chatMode?: string;
         parameters: unknown;
         source?: "cached" | "live_preview" | "raw_messages";
@@ -2125,26 +2179,85 @@ export function useGenerateSummary() {
   });
 }
 
-/** Clear all user data */
-export function useExpungeData() {
+export type ExpungeJobStatus = {
+  id: string;
+  scopes: ExpungeScope[];
+  state: "running" | "done" | "failed";
+  step: ExpungeScope | "finishing";
+  done: number;
+  total: number;
+  stepIndex: number;
+  stepCount: number;
+  startedAt: string;
+  finishedAt: string | null;
+  error: string | null;
+};
+
+export type ExpungeStatus = {
+  job: ExpungeJobStatus | null;
+  /** A clear that started but never finished because the server stopped. */
+  interrupted: { scopes: ExpungeScope[]; startedAt: string } | null;
+};
+
+const expungeStatusKey = ["admin", "expunge-status"] as const;
+
+/**
+ * Where the background data clear is. Polls while one runs, so the progress survives closing and
+ * reopening Settings, and the client resets once it finishes.
+ */
+export function useExpungeStatus() {
+  const qc = useQueryClient();
+  const query = useQuery({
+    queryKey: expungeStatusKey,
+    queryFn: () => api.get<ExpungeStatus>("/admin/expunge/status"),
+    refetchInterval: (current) => (current.state.data?.job?.state === "running" ? 750 : false),
+    staleTime: 0,
+  });
+  const job = query.data?.job ?? null;
+  const settledJobRef = useRef<string | null>(null);
+  const [finished, setFinished] = useState<ExpungeJobStatus | null>(null);
+  useEffect(() => {
+    if (!job || job.state === "running" || settledJobRef.current === job.id) return;
+    // Only react to a clear this page watched run; an old finished job just sits in the status.
+    const watched = runningJobIdsSeen.has(job.id);
+    settledJobRef.current = job.id;
+    if (!watched) return;
+    runningJobIdsSeen.delete(job.id);
+    setFinished(job);
+    if (job.state === "done") {
+      void resetClientAfterExpunge(qc).then(() => qc.setQueryData(expungeStatusKey, { job, interrupted: null }));
+    }
+  }, [job, qc]);
+  if (job?.state === "running") runningJobIdsSeen.add(job.id);
+  return { status: query.data ?? null, job, finished, clearFinished: () => setFinished(null) };
+}
+
+/** Clears this page started or saw running, across remounts of the Settings panel. */
+const runningJobIdsSeen = new Set<string>();
+
+function useStartExpunge<TVariables>(start: (variables: TVariables) => Promise<{ job: ExpungeJobStatus }>) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (scopes: ExpungeScope[]) => api.post<{ success: boolean }>("/admin/expunge", { confirm: true, scopes }),
-    onSuccess: async () => {
-      await resetClientAfterExpunge(qc);
+    mutationFn: start,
+    onSuccess: ({ job }) => {
+      runningJobIdsSeen.add(job.id);
+      qc.setQueryData<ExpungeStatus>(expungeStatusKey, { job, interrupted: null });
     },
   });
 }
 
-/** Clear all user data */
+/** Start clearing the selected kinds of data. Progress comes from useExpungeStatus. */
+export function useExpungeData() {
+  return useStartExpunge((scopes: ExpungeScope[]) =>
+    api.post<{ job: ExpungeJobStatus }>("/admin/expunge", { confirm: true, scopes, background: true }),
+  );
+}
+
+/** Start clearing all user data. Progress comes from useExpungeStatus. */
 export function useClearAllData() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.post<{ success: boolean }>("/admin/clear-all", { confirm: true }),
-    onSuccess: async () => {
-      await resetClientAfterExpunge(qc);
-    },
-  });
+  return useStartExpunge((_: void) =>
+    api.post<{ job: ExpungeJobStatus }>("/admin/clear-all", { confirm: true, background: true }),
+  );
 }
 
 /** All swipes of one message, for the greeting switcher. Shares the cache key the swipe mutations update. */

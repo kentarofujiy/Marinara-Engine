@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Check, Loader2 } from "lucide-react";
+import { ArrowLeft, Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -11,6 +11,7 @@ import {
   type APIProvider,
   AUDIO_SOURCE_OPTIONS,
   type DecisionSource,
+  type ChatMode,
 } from "@marinara-engine/shared";
 import { Modal } from "../../ui/Modal";
 import {
@@ -51,8 +52,7 @@ import {
   DECISION_BUILTIN,
   JOB_PROVIDER,
   KEY_TAIL,
-  LINKAPI,
-  LINKAPI_SERVICE,
+  hostedServiceOf,
   NO_RECOMMENDED,
   PRIMARY_CLASS,
   SECONDARY_CLASS,
@@ -64,6 +64,7 @@ import {
   jobSourceOf,
   NETWORK_ERROR,
   kindsOf,
+  NATIVE_DECISION_SOURCE,
   mediaBackendOf,
   ServiceTile,
   type AddableKind,
@@ -74,8 +75,8 @@ import {
   type Target,
   type TestResult,
 } from "./shared";
-
-type ChatMode = "conversation" | "roleplay" | "game";
+import { Spinner } from "../../ui/Spinner";
+import { Checkbox } from "../../ui/Checkbox";
 
 export interface CreateConnectionModalProps {
   open: boolean;
@@ -199,8 +200,8 @@ export function CreateConnectionModalContent({
   const selectedMedia = mediaBackendOf(service);
   const def = provider ? PROVIDERS[provider] : null;
   const keyless = !!provider && (isLocalAuthProvider(provider) || (!!selectedMedia && !selectedMedia.requiresApiKey));
-  // LinkAPI rides the custom provider, but it is a hosted service with a key, not a local server.
-  const isLocal = (provider === "custom" && service !== LINKAPI_SERVICE) || service === "decision:custom";
+  // LinkAPI, AI Horde and BeaverNet ride the custom provider, but they are online services with a key, not a local server.
+  const isLocal = (provider === "custom" && !hostedServiceOf(service)) || service === "decision:custom";
   const isMedia = !!provider && !isChatProvider(provider);
   // Mirrors savingRef so the buttons stay disabled until a failed check has also cleaned up.
   const [saving, setSaving] = useState(false);
@@ -252,12 +253,13 @@ export function CreateConnectionModalContent({
 
   const serviceName = (key: ServiceId) => {
     const media = mediaBackendOf(key);
+    const hosted = hostedServiceOf(key);
     return media
       ? media.name || t("connections.add.decisionServer")
       : isDevice(key)
         ? t(`connections.add.device.${key}`)
-        : key === LINKAPI_SERVICE
-          ? LINKAPI.name
+        : hosted
+          ? hosted.name
           : key === DECISION_BUILTIN
             ? t("ui.panels.sidecarcard.decisionSidecar")
             : key === "decision" || key === "custom"
@@ -456,6 +458,7 @@ export function CreateConnectionModalContent({
     await discard();
     resetFields();
     const media = mediaBackendOf(key);
+    const hosted = hostedServiceOf(key);
     setService(key);
     setProvider(
       isDevice(key) || key === DECISION_BUILTIN
@@ -466,15 +469,17 @@ export function CreateConnectionModalContent({
             : media.image
               ? "image_generation"
               : "video_generation"
-          : key === LINKAPI_SERVICE
+          : hosted
             ? "custom"
             : (key as APIProvider),
     );
     // A server you run starts with its usual address filled in, like Ollama.
     if (media && SELF_HOSTED.has(media.source)) setBaseUrl(media.defaultBaseUrl ?? "");
-    if (key === LINKAPI_SERVICE) {
-      setBaseUrl(LINKAPI.baseUrl);
-      setName(LINKAPI.name);
+    if (hosted) {
+      setBaseUrl(hosted.baseUrl);
+      setName(hosted.name);
+      // AI Horde answers without an account: its anonymous key works until the user pastes their own.
+      if (hosted.anonymousKey) setApiKey(hosted.anonymousKey);
     }
     setStep(2);
   };
@@ -859,7 +864,13 @@ export function CreateConnectionModalContent({
   const targetRows = target ? accountRows(target.accountId) : [];
   const availableKinds = (() => {
     const fromService = service
-      ? kindsOf(service).filter((kind): kind is AddableKind => kind === "chat" || kind === "image" || kind === "video")
+      ? kindsOf(service).filter(
+          (kind): kind is AddableKind =>
+            kind === "chat" ||
+            kind === "image" ||
+            kind === "video" ||
+            (kind === "decision" && !!NATIVE_DECISION_SOURCE[service]),
+        )
       : [];
     if (fromService.length > 0) return fromService;
     const inferred: AddableKind[] = [];
@@ -881,6 +892,8 @@ export function CreateConnectionModalContent({
     (target && accounts?.find((account) => account.id === target.accountId)?.name) ||
     serviceName(service ?? provider ?? "custom");
   const modelName = (modelId: string) =>
+    // "" is the Default model (the server's loaded model).
+    (!modelId ? t("connections.loadedModel.name") : undefined) ||
     modelList.data?.models?.find((model) => model.id === modelId)?.name ||
     (provider && MODEL_LISTS[provider]?.find((model) => model.id === modelId)?.name) ||
     modelId;
@@ -931,7 +944,7 @@ export function CreateConnectionModalContent({
           disabled={connectDisabled}
           className={checkFailed ? SECONDARY_CLASS : PRIMARY_CLASS}
         >
-          {busy && <Loader2 size="0.75rem" className="animate-spin" aria-hidden />}
+          {busy && <Spinner size="sm" aria-hidden="true" />}
           {t(
             checkFailed
               ? "connections.add.continueAnyway"
@@ -958,7 +971,7 @@ export function CreateConnectionModalContent({
           disabled={jobTesting || !mediaRow || (jobPicker && !mediaRow.model?.trim())}
           className={PRIMARY_CLASS}
         >
-          {jobTesting && <Loader2 size="0.75rem" className="animate-spin" aria-hidden />}
+          {jobTesting && <Spinner size="sm" aria-hidden="true" />}
           {t(setupKind === "decision" ? "connections.add.testDecision" : "connections.add.testVoice")}
         </button>
       ) : onStartChat && firstPick ? (
@@ -969,7 +982,7 @@ export function CreateConnectionModalContent({
           className={PRIMARY_CLASS}
           data-add-connection-start
         >
-          {finishing && <Loader2 size="0.75rem" className="animate-spin" aria-hidden />}
+          {finishing && <Spinner size="sm" aria-hidden="true" />}
           {t("connections.add.startChatting")}
         </button>
       ) : (
@@ -982,7 +995,7 @@ export function CreateConnectionModalContent({
           disabled={finishing || pickSaving || (target?.fresh && picks.length === 0)}
           className={PRIMARY_CLASS}
         >
-          {finishing && <Loader2 size="0.75rem" className="animate-spin" aria-hidden />}
+          {finishing && <Spinner size="sm" aria-hidden="true" />}
           {t("connections.add.done")}
         </button>
       );
@@ -1155,8 +1168,7 @@ export function CreateConnectionModalContent({
           >
             {chatTarget && (
               <label className={optionClass}>
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={useInChat}
                   onChange={(event) => setUseInChat(event.target.checked)}
                   className={checkClass}
@@ -1171,8 +1183,7 @@ export function CreateConnectionModalContent({
               </p>
             ) : offerMain ? (
               <label className={optionClass}>
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={makeMainOn}
                   onChange={(event) => setMakeMain(event.target.checked)}
                   className={checkClass}

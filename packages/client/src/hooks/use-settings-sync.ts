@@ -40,10 +40,9 @@ import {
   normalizeTrackerThoughtBubbleDisplay,
   normalizeScenePromptPreferences,
   normalizeConversationBackgroundImageOpacity,
-  normalizeMariWindowHeightRem,
-  normalizeMariWindowWidthRem,
   normalizeMariCompanionWidthRem,
   normalizeRoleplayChatWidthPercent,
+  normalizeSidebarSide,
   normalizeOmnibarWindowWidthRem,
   normalizeOmnibarWindowHeightRem,
   normalizeAppBackgroundColor,
@@ -72,6 +71,11 @@ const LOCAL_ONLY_SETTING_KEYS = [
   "activeImpersonatePromptTemplateId",
   // The New Game wizard's goals and preferences belong to the browser they were typed in.
   "rememberedGameSetupText",
+  // Send on Enter depends on the device's keyboard: a phone wants Enter for new lines, a PC wants it to send.
+  "enterToSendRP",
+  "enterToSendConvo",
+  "enterToSendGame",
+  "enterToSendProfessorMari",
 ] as const;
 
 export function omitLocalOnlySettings(settings: ParsedSettings): ParsedSettings {
@@ -84,15 +88,15 @@ export function omitLocalOnlySettings(settings: ParsedSettings): ParsedSettings 
       sanitized.conversationBackgroundImageOpacity,
     );
   }
+  if ("sidebarSide" in sanitized) {
+    sanitized.sidebarSide = normalizeSidebarSide(sanitized.sidebarSide);
+  }
   if ("roleplayChatWidthPercent" in sanitized) {
     sanitized.roleplayChatWidthPercent = normalizeRoleplayChatWidthPercent(sanitized.roleplayChatWidthPercent);
   }
-  if ("mariWindowHeightRem" in sanitized) {
-    sanitized.mariWindowHeightRem = normalizeMariWindowHeightRem(sanitized.mariWindowHeightRem);
-  }
-  if ("mariWindowWidthRem" in sanitized) {
-    sanitized.mariWindowWidthRem = normalizeMariWindowWidthRem(sanitized.mariWindowWidthRem);
-  }
+  // #9818 retired her window sliders; a copy saved before that must not come back as a stray setting.
+  delete sanitized.mariWindowHeightRem;
+  delete sanitized.mariWindowWidthRem;
   if ("mariCompanionWidthRem" in sanitized) {
     sanitized.mariCompanionWidthRem = normalizeMariCompanionWidthRem(sanitized.mariCompanionWidthRem);
   }

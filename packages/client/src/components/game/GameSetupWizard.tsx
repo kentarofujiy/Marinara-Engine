@@ -31,7 +31,6 @@ import {
   Wand2,
   ArrowRight,
   ArrowLeft,
-  Loader2,
   Search,
   Plus,
   X,
@@ -91,7 +90,6 @@ import {
 import {
   NEUTRAL_PANEL_HEADER,
   NEUTRAL_PANEL_SCROLL_AREA,
-  NEUTRAL_PANEL_SHELL,
   NEUTRAL_PANEL_SUBTITLE,
   NEUTRAL_PANEL_TITLE,
 } from "../ui/neutral-surface-styles";
@@ -130,7 +128,8 @@ import {
 } from "./game-setup-classes";
 import { SettingsSwitchTrack } from "../panels/settings/SettingControls";
 import { useSidecarStore } from "../../stores/sidecar.store";
-import { useEntriesAcrossLorebooks, useLorebooks } from "../../hooks/use-lorebooks";
+import { useEligibleLorebookEntries, useLorebooks, type EligibleLorebookEntry } from "../../hooks/use-lorebooks";
+import { GameSetupLoreEntryPicker, SETUP_LORE_ENTRY_LIMIT } from "./GameSetupLoreEntryPicker";
 import {
   selectGameExperiencePackages,
   useInstalledCapabilityPackages,
@@ -169,6 +168,10 @@ import {
   setupSuggestionKeys,
 } from "../../lib/game-setup-suggestions";
 import { restoredRulesetLayers, rulesetLayerOptions, toggleRulesetLayer } from "../../lib/ruleset-layers";
+import { Modal } from "../ui/Modal";
+import { Spinner } from "../ui/Spinner";
+import { Checkbox } from "../ui/Checkbox";
+import { Select } from "../ui/Select";
 
 /** The "Surprise me!" chip, told apart from the localized ideas by this value, never by its text. */
 const SURPRISE_SUGGESTION = "__surprise__";
@@ -298,11 +301,6 @@ function normalizeSpatialMapTargetLocationCount(value: string): number | null {
   if (!value.trim() || !Number.isInteger(parsed) || !Number.isFinite(parsed)) return null;
   return Math.max(1, Math.min(SPATIAL_CUSTOM_TARGET_LOCATION_LIMIT, parsed));
 }
-
-const GAME_SETUP_WIZARD_PANEL_CLASS = cn(
-  NEUTRAL_PANEL_SHELL,
-  "pointer-events-auto flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden sm:max-h-[min(90dvh,44rem)]",
-);
 
 const GAME_SETUP_STEPS = [
   {
@@ -704,6 +702,8 @@ export function GameSetupWizard({
   const [sceneConnectionId, setSceneConnectionId] = useState<string | null>(null);
   const [activeLorebookIds, setActiveLorebookIds] = useState<string[]>([]);
   const [lbSearch, setLbSearch] = useState("");
+  // A big library draws a page of books at a time (#9645); searching or "Show more" reaches the rest.
+  const [lbShown, setLbShown] = useState(40);
   const [activeLorebookEntryIds, setActiveLorebookEntryIds] = useState<string[]>([]);
   const [importedLorebookEntryIds, setImportedLorebookEntryIds] = useState<string[] | null>(null);
   const [entryPickerOpened, setEntryPickerOpened] = useState(false);
@@ -769,6 +769,7 @@ export function GameSetupWizard({
   const forgetGameSetupOption = useUIStore((s) => s.forgetGameSetupOption);
   const openRightPanel = useUIStore((s) => s.openRightPanel);
   const openAgentCatalog = useUIStore((s) => s.openAgentCatalog);
+  const openModal = useUIStore((s) => s.openModal);
   const sidecarAvailable = !!sidecarConfig.modelPath && sidecarStatus !== "not_downloaded";
 
   // Fetch sidecar status on mount so the dropdown is populated without visiting Connections first
@@ -809,31 +810,95 @@ export function GameSetupWizard({
     () => new Set(installedAgentManifests.map((agent) => agent.id)),
     [installedAgentManifests],
   );
-  const eligibleBooks = (lorebooksList ?? []).filter(
-    (book) =>
-      book.enabled &&
-      !(Array.isArray(chatMetadata?.excludedLorebookIds) && chatMetadata.excludedLorebookIds.includes(book.id)) &&
-      !(
-        chatMetadata?.gameLorebookKeeperEnabled !== true &&
-        (book.sourceAgentId === "game-lorebook-keeper" || book.id === chatMetadata?.gameLorebookKeeperLorebookId)
+  const eligibleBooks = useMemo(
+    () =>
+      (lorebooksList ?? []).filter(
+        (book) =>
+          book.enabled &&
+          !(Array.isArray(chatMetadata?.excludedLorebookIds) && chatMetadata.excludedLorebookIds.includes(book.id)) &&
+          !(
+            chatMetadata?.gameLorebookKeeperEnabled !== true &&
+            (book.sourceAgentId === "game-lorebook-keeper" || book.id === chatMetadata?.gameLorebookKeeperLorebookId)
+          ),
       ),
+    [lorebooksList, chatMetadata],
   );
-  const entryQuery = useEntriesAcrossLorebooks(
-    entryPickerOpened || activeLorebookEntryIds.length > 0 ? eligibleBooks.map((book) => book.id) : [],
-  );
+  const eligibleBookIds = useMemo(() => new Set(eligibleBooks.map((book) => book.id)), [eligibleBooks]);
   const entryOverrides = (chatMetadata?.entryStateOverrides ?? chatMetadata?.lorebookEntryStateOverrides) as
     Record<string, { enabled?: boolean }> | undefined;
-  const eligibleEntries = entryQuery.entries?.filter(
-    (entry) => entry.enabled && entryOverrides?.[entry.id]?.enabled !== false,
+  const isUsableSetupEntry = useCallback(
+    (entry: EligibleLorebookEntry) =>
+      entry.enabled && eligibleBookIds.has(entry.lorebookId) && entryOverrides?.[entry.id]?.enabled !== false,
+    [eligibleBookIds, entryOverrides],
   );
-  const selectedEntryIds = [...new Set(activeLorebookEntryIds)]
-    .filter((id) => eligibleEntries?.some((entry) => entry.id === id))
-    .slice(0, 100);
+  // Picks are checked by id (#9645): no book is read just because an entry might be in it. Entries picked
+  // here from an opened book count at once; picks from a file or an earlier setup wait for the check.
+  const [pickedSetupEntries, setPickedSetupEntries] = useState<Record<string, EligibleLorebookEntry>>({});
+  const entryQuery = useEligibleLorebookEntries(activeLorebookEntryIds);
+  const importedEntryQuery = useEligibleLorebookEntries(importedLorebookEntryIds ?? []);
+  // Once the check for exactly these picks has answered, its answer alone decides: an entry it left out
+  // (an off folder, say) is not brought back from an opened book. Until then, picks made here stand in.
+  const entryCheckAnswered = entryQuery.isSuccess && !entryQuery.isPlaceholderData;
+  // An entry the answered check left out is forgotten as a local pick too, so a later pick (whose check is
+  // still pending) can't bring it back from the opened book's copy.
+  useEffect(() => {
+    if (!entryCheckAnswered) return;
+    const asked = new Set(activeLorebookEntryIds);
+    const allowed = new Set((entryQuery.data ?? []).map((entry) => entry.id));
+    setPickedSetupEntries((known) => {
+      const rejected = Object.keys(known).filter((id) => asked.has(id) && !allowed.has(id));
+      if (rejected.length === 0) return known;
+      const next = { ...known };
+      for (const id of rejected) delete next[id];
+      return next;
+    });
+  }, [entryCheckAnswered, entryQuery.data, activeLorebookEntryIds]);
+  const usableSetupEntries = useMemo(() => {
+    const byId = new Map<string, EligibleLorebookEntry>();
+    const known = entryCheckAnswered
+      ? (entryQuery.data ?? [])
+      : [...(entryQuery.data ?? []), ...Object.values(pickedSetupEntries)];
+    for (const entry of known) {
+      if (isUsableSetupEntry(entry)) byId.set(entry.id, entry);
+    }
+    return byId;
+  }, [entryCheckAnswered, entryQuery.data, pickedSetupEntries, isUsableSetupEntry]);
+  const selectedSetupEntries = useMemo(
+    () =>
+      [...new Set(activeLorebookEntryIds)]
+        .map((id) => usableSetupEntries.get(id))
+        .filter((entry): entry is EligibleLorebookEntry => Boolean(entry))
+        .slice(0, SETUP_LORE_ENTRY_LIMIT),
+    [activeLorebookEntryIds, usableSetupEntries],
+  );
+  const selectedEntryIds = selectedSetupEntries.map((entry) => entry.id);
+  // Known when every pick was picked here, or the check for exactly these picks has answered. A book
+  // list still loading would read every pick as gone, so it waits for that too.
+  const eligibleEntries =
+    lorebooksList !== undefined && (activeLorebookEntryIds.every((id) => pickedSetupEntries[id]) || entryCheckAnswered)
+      ? selectedSetupEntries
+      : undefined;
   // Imported picks are dropped silently when the entry no longer exists on this machine. The count is
-  // taken only once every book has loaded, so a pending or failed fetch never reports entries as gone.
-  const missingImportedEntryCount = eligibleEntries
-    ? new Set(importedLorebookEntryIds?.filter((id) => !eligibleEntries.some((entry) => entry.id === id))).size
-    : 0;
+  // taken only once the check for them has answered, so a pending or failed check never reports them gone.
+  const missingImportedEntryCount =
+    importedLorebookEntryIds?.length &&
+    importedEntryQuery.isSuccess &&
+    !importedEntryQuery.isPlaceholderData &&
+    lorebooksList !== undefined
+      ? new Set(
+          importedLorebookEntryIds.filter((id) => {
+            const entry = importedEntryQuery.data?.find((candidate) => candidate.id === id);
+            return !entry || !isUsableSetupEntry(entry);
+          }),
+        ).size
+      : 0;
+  const pickSetupEntry = useCallback((entry: EligibleLorebookEntry) => {
+    setPickedSetupEntries((known) => ({ ...known, [entry.id]: entry }));
+    setActiveLorebookEntryIds((ids) => (ids.includes(entry.id) ? ids : [...ids, entry.id]));
+  }, []);
+  const unpickSetupEntry = useCallback((entryId: string) => {
+    setActiveLorebookEntryIds((ids) => ids.filter((id) => id !== entryId));
+  }, []);
   const hasInstalledAgents = installedAgentIds.size > 0;
   const hierarchicalMapsInstalled =
     installedAgentIds.has("hierarchical-maps") && !experienceSetup && !multiplayerPlayers;
@@ -1202,8 +1267,12 @@ export function GameSetupWizard({
   // A kit or a world that does not hold together is never quietly left out of a downloaded setup.
   // An intro the server would refuse (1.339): fixed before the game starts or its setup is saved.
   const introProblem = gameIntroProblem(gameIntro);
+  // Picked lore entries are checked first too, so a pending or failed check never drops them from the file.
   const setupDownloadBlocked =
-    Boolean(checkedWorldKit && !checkedWorldKit.ok) || Boolean(checkedWorld && !checkedWorld.ok) || !!introProblem;
+    Boolean(checkedWorldKit && !checkedWorldKit.ok) ||
+    Boolean(checkedWorld && !checkedWorld.ok) ||
+    !!introProblem ||
+    (activeLorebookEntryIds.length > 0 && !eligibleEntries);
   const canStart =
     (!multiplayerPlayers || multiplayerPlayers.every((player) => player.personaName?.trim())) &&
     !experienceSeedInvalid &&
@@ -1886,13 +1955,17 @@ export function GameSetupWizard({
 
   return (
     <>
-      {/* Just under the body-level pickers it opens (Modal, z-[10000]). On iPhone WebKit the app shell is no
-          stacking context, so a higher layer here would cover the "Model for …" and character pickers. */}
-      <div
-        className="fixed inset-0 z-[9998] bg-black/45 backdrop-blur-[2px]"
-        onClick={isLoading ? undefined : onCancel}
-      />
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 pointer-events-none max-md:pt-[max(0.75rem,env(safe-area-inset-top))] max-md:pb-[max(0.75rem,var(--mari-safe-area-inset-bottom,env(safe-area-inset-bottom)))] sm:p-4">
+      <Modal
+        open
+        onClose={onCancel}
+        // Only the wizard's own Cancel closes it: Escape or a stray tap must not drop a half-built game.
+        closeDisabled
+        title={localizeUi("navigation.chatSidebar.new.game")}
+        hideHeader
+        pullToClose={false}
+        width={adjustGameAssetsOpen ? "max-w-5xl" : "max-w-lg"}
+        contentClassName="flex flex-col !overflow-hidden !p-0"
+      >
         <AnimatePresence mode="wait">
           <motion.div
             key={currentStep.key}
@@ -1900,19 +1973,14 @@ export function GameSetupWizard({
             tabIndex={-1}
             data-component="GameSetupWizard"
             data-game-setup-step={currentStep.title}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="game-setup-wizard-title"
             initial={{ opacity: 0, y: 12, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -12, scale: 0.97 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
-            className={cn(GAME_SETUP_WIZARD_PANEL_CLASS, adjustGameAssetsOpen && "max-w-5xl")}
+            className="flex min-h-0 flex-1 flex-col"
           >
             <div className={cn(NEUTRAL_PANEL_HEADER, "flex shrink-0 items-center justify-between")}>
-              <h3 id="game-setup-wizard-title" className={NEUTRAL_PANEL_TITLE}>
-                {localizeUi("navigation.chatSidebar.new.game")}
-              </h3>
+              <h3 className={NEUTRAL_PANEL_TITLE}>{localizeUi("navigation.chatSidebar.new.game")}</h3>
               <button
                 type="button"
                 onClick={onCancel}
@@ -2383,8 +2451,7 @@ export function GameSetupWizard({
                         </p>
                       )}
                       <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={gmBossControl}
                           onChange={(e) => setGmBossControl(e.target.checked)}
                           className="mt-1 size-4 accent-[var(--primary)]"
@@ -2398,8 +2465,7 @@ export function GameSetupWizard({
                       </label>
                       {gmBossControl && (
                         <label className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={gmNamedControl}
                             onChange={(e) => setGmNamedControl(e.target.checked)}
                             className="mt-1 size-4 accent-[var(--primary)]"
@@ -2413,8 +2479,7 @@ export function GameSetupWizard({
                         </label>
                       )}
                       <label className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={companionsOnTheirOwn}
                           onChange={(e) => setCompanionsOnTheirOwn(e.target.checked)}
                           className="mt-1 size-4 accent-[var(--primary)]"
@@ -2427,8 +2492,7 @@ export function GameSetupWizard({
                         </span>
                       </label>
                       <label className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={cruelOpponents}
                           onChange={(e) => setCruelOpponents(e.target.checked)}
                           className="mt-1 size-4 accent-[var(--primary)]"
@@ -2442,8 +2506,7 @@ export function GameSetupWizard({
                       </label>
                       {classicClasses && (
                         <label className="mt-2 flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] p-3 text-sm text-[var(--foreground)]">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={permadeath}
                             onChange={(e) => setPermadeath(e.target.checked)}
                             className="mt-1 size-4 accent-[var(--primary)]"
@@ -2608,8 +2671,7 @@ export function GameSetupWizard({
                     {/* Language */}
                     <div>
                       <label className="mb-2 flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={autoTranslate}
                           onChange={(event) => setAutoTranslate(event.target.checked)}
                         />
@@ -2728,16 +2790,29 @@ export function GameSetupWizard({
 
                     {/* Party Members */}
                     <div>
-                      <label className="mb-1.5 block text-xs font-medium text-[var(--foreground)]">
-                        {multiplayerPlayers ? (
-                          localizeUi("multiplayer.game.aiCompanions", { count: partyCharacterIds.length })
-                        ) : (
-                          <>
-                            {localizeUi("ui.game.gamesetupwizard.partyMembers")}
-                            {partyCharacterIds.length} {localizeUi("ui.game.gamesetupwizard.selected")}
-                          </>
-                        )}
-                      </label>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-[var(--foreground)]">
+                          {multiplayerPlayers ? (
+                            localizeUi("multiplayer.game.aiCompanions", { count: partyCharacterIds.length })
+                          ) : (
+                            <>
+                              {localizeUi("ui.game.gamesetupwizard.partyMembers")}
+                              {partyCharacterIds.length} {localizeUi("ui.game.gamesetupwizard.selected")}
+                            </>
+                          )}
+                        </label>
+                        {/* A card the game needs may not be in the library yet. The import window opens over the
+                            wizard, which keeps everything entered, and the card joins these pickers (#9868). */}
+                        <button
+                          type="button"
+                          onClick={() => openModal("import-character")}
+                          disabled={isLoading}
+                          className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[0.6875rem] font-medium text-[var(--primary)] transition-colors hover:bg-[var(--primary)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]/40 disabled:cursor-wait disabled:opacity-50 max-sm:min-h-11"
+                        >
+                          <FileUp size="0.75rem" />
+                          {localizeUi("ui.modals.importcharactermodal.importCharacter")}
+                        </button>
+                      </div>
                       <CharacterSelect
                         kind="character"
                         multiple
@@ -2749,31 +2824,29 @@ export function GameSetupWizard({
                         <div className="mt-1.5 overflow-hidden rounded-lg bg-[var(--card)] ring-1 ring-[var(--border)]">
                           <div className="flex items-center gap-2 px-3 py-2">
                             <FolderOpen size="0.75rem" className="shrink-0 text-[var(--muted-foreground)]" />
-                            <select
-                              value={partyFolderId}
-                              onChange={(event) => setPartyFolderId(event.target.value)}
+                            <Select
+                              label={localizeUi("ui.game.gamesetupwizard.addPartyMembersFromFolder")}
+                              value={partyFolderId || null}
+                              placeholder={localizeUi("ui.noodle.noodlehome.addFromFolder")}
+                              onChange={(next) => setPartyFolderId(next)}
                               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--foreground)] outline-none"
-                              aria-label={localizeUi("ui.game.gamesetupwizard.addPartyMembersFromFolder")}
-                            >
-                              <option value="">{localizeUi("ui.noodle.noodlehome.addFromFolder")}</option>
-                              {characterFolders.map((folder) => {
+                              options={characterFolders.map((folder) => {
                                 const newCount = folder.characterIds.filter(
                                   (id) =>
                                     validCharacterIds.has(id) &&
                                     id !== gmCharacterId &&
                                     !partyCharacterIds.includes(id),
                                 ).length;
-                                return (
-                                  <option key={folder.id} value={folder.id}>
-                                    {folder.name} (
-                                    {newCount > 0
+                                return {
+                                  value: folder.id,
+                                  label: `${folder.name} (${
+                                    newCount > 0
                                       ? localizeUi("ui.game.gamesetupwizard.value1New", { value1: newCount })
-                                      : localizeUi("ui.game.gamesetupwizard.allAdded")}
-                                    )
-                                  </option>
-                                );
+                                      : localizeUi("ui.game.gamesetupwizard.allAdded")
+                                  })`,
+                                };
                               })}
-                            </select>
+                            />
                             <button
                               type="button"
                               onClick={() => addPartyMembersFromFolder(partyFolderId)}
@@ -2856,7 +2929,7 @@ export function GameSetupWizard({
 
                         {installedAgentsLoading ? (
                           <div className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-4 py-4 text-xs text-[var(--muted-foreground)]">
-                            <Loader2 size={13} className="animate-spin" />
+                            <Spinner size="sm" />
                             {localizeUi("ui.game.gamesetupwizard.loadingInstalledAgents")}
                           </div>
                         ) : (
@@ -2946,14 +3019,15 @@ export function GameSetupWizard({
 
                             {enableSpotifyDj && (
                               <div className="mt-2 space-y-2 rounded-lg bg-[var(--background)]/55 p-3 ring-1 ring-[var(--border)]">
-                                <label className="flex flex-col gap-1">
+                                <div className="flex flex-col gap-1">
                                   <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                                     {localizeUi("ui.game.gamesetupwizard.musicSource")}
                                   </span>
-                                  <select
+                                  <Select
+                                    label={localizeUi("ui.game.gamesetupwizard.musicSource")}
                                     value={gameSpotifySourceType}
-                                    onChange={(event) => {
-                                      const next = normalizeSpotifySourceType(event.target.value);
+                                    onChange={(value) => {
+                                      const next = normalizeSpotifySourceType(value);
                                       setGameSpotifySourceType(next);
                                       if (next !== "playlist") {
                                         setGameSpotifyPlaylistId("");
@@ -2964,54 +3038,63 @@ export function GameSetupWizard({
                                       }
                                     }}
                                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1.5 text-xs text-[var(--foreground)]"
-                                  >
-                                    {GAME_SPOTIFY_SOURCE_OPTIONS.map((option) => (
-                                      <option key={option.id} value={option.id}>
-                                        {option.label}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={GAME_SPOTIFY_SOURCE_OPTIONS.map((option) => ({
+                                      value: option.id,
+                                      label: option.label,
+                                    }))}
+                                  />
                                   <span className="text-[0.5625rem] text-[var(--muted-foreground)]">
                                     {GAME_SPOTIFY_SOURCE_OPTIONS.find((option) => option.id === gameSpotifySourceType)
                                       ?.description ?? ""}
                                   </span>
-                                </label>
+                                </div>
 
                                 {gameSpotifySourceType === "playlist" && (
-                                  <label className="flex flex-col gap-1">
+                                  <div className="flex flex-col gap-1">
                                     <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                                       {localizeUi("ui.game.gamesetupwizard.playlist")}
                                     </span>
                                     {spotifyPlaylistsQuery.data?.playlists.length ? (
-                                      <select
+                                      <Select
+                                        label={localizeUi("ui.game.gamesetupwizard.playlist")}
                                         value={gameSpotifyPlaylistId}
-                                        onChange={(event) => {
+                                        placeholder={localizeUi("ui.game.gamesetupwizard.choosePlaylist")}
+                                        onChange={(next) => {
                                           const playlist = spotifyPlaylistsQuery.data?.playlists.find(
-                                            (entry) => entry.id === event.target.value,
+                                            (entry) => entry.id === next,
                                           );
-                                          setGameSpotifyPlaylistId(event.target.value);
+                                          setGameSpotifyPlaylistId(next);
                                           setGameSpotifyPlaylistName(playlist?.name ?? "");
                                         }}
                                         className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1.5 text-xs text-[var(--foreground)]"
-                                      >
-                                        <option value="">{localizeUi("ui.game.gamesetupwizard.choosePlaylist")}</option>
-                                        {spotifyPlaylistsQuery.data.playlists.map((playlist) => {
-                                          const suffix =
-                                            typeof playlist.trackCount === "number"
-                                              ? ` (${playlist.trackCount})`
-                                              : playlist.owned === false
-                                                ? " (followed — unavailable)"
-                                                : "";
-                                          return (
-                                            <option key={playlist.id} value={playlist.id}>
-                                              {playlist.name}
-                                              {suffix}
-                                            </option>
-                                          );
-                                        })}
-                                      </select>
+                                        options={[
+                                          { value: "", label: localizeUi("ui.game.gamesetupwizard.choosePlaylist") },
+                                          // A saved playlist outside the fetched page still shows as the pick.
+                                          ...(gameSpotifyPlaylistId &&
+                                          !spotifyPlaylistsQuery.data.playlists.some(
+                                            (entry) => entry.id === gameSpotifyPlaylistId,
+                                          )
+                                            ? [
+                                                {
+                                                  value: gameSpotifyPlaylistId,
+                                                  label: gameSpotifyPlaylistName || gameSpotifyPlaylistId,
+                                                },
+                                              ]
+                                            : []),
+                                          ...spotifyPlaylistsQuery.data.playlists.map((playlist) => {
+                                            const suffix =
+                                              typeof playlist.trackCount === "number"
+                                                ? ` (${playlist.trackCount})`
+                                                : playlist.owned === false
+                                                  ? " (followed — unavailable)"
+                                                  : "";
+                                            return { value: playlist.id, label: `${playlist.name}${suffix}` };
+                                          }),
+                                        ]}
+                                      />
                                     ) : (
                                       <input
+                                        aria-label={localizeUi("ui.game.gamesetupwizard.playlist")}
                                         value={gameSpotifyPlaylistId}
                                         onChange={(event) => {
                                           setGameSpotifyPlaylistId(event.target.value);
@@ -3030,7 +3113,7 @@ export function GameSetupWizard({
                                         {localizeUi("ui.game.gamesetupwizard.connectSpotifyInTheMusicDjAgentToLoad")}
                                       </span>
                                     )}
-                                  </label>
+                                  </div>
                                 )}
 
                                 {gameSpotifySourceType === "artist" && (
@@ -3472,13 +3555,16 @@ export function GameSetupWizard({
                           <Search size={12} className="text-[var(--muted-foreground)]" />
                           <input
                             value={lbSearch}
-                            onChange={(e) => setLbSearch(e.target.value)}
+                            onChange={(e) => {
+                              setLbSearch(e.target.value);
+                              setLbShown(40);
+                            }}
                             placeholder={localizeUi("ui.game.gamesetupwizard.searchLorebooks")}
                             className="flex-1 bg-transparent text-xs outline-none placeholder:text-[var(--muted-foreground)]"
                           />
                         </div>
                         <div className="max-h-28 overflow-y-auto">
-                          {availableLorebooks.map((lb) => (
+                          {availableLorebooks.slice(0, lbShown).map((lb) => (
                             <button
                               key={lb.id}
                               onClick={() => toggleLorebook(lb.id)}
@@ -3489,6 +3575,17 @@ export function GameSetupWizard({
                               <Plus size={12} className="text-[var(--muted-foreground)]" />
                             </button>
                           ))}
+                          {availableLorebooks.length > lbShown && (
+                            <button
+                              type="button"
+                              onClick={() => setLbShown((count) => count + 40)}
+                              className="flex w-full items-center justify-center px-3 py-1.5 text-xs text-[var(--primary)] transition-all hover:bg-[var(--accent)]"
+                            >
+                              {localizeUi("game.setupLore.showMoreBooks", {
+                                count: Math.min(availableLorebooks.length - lbShown, 40),
+                              })}
+                            </button>
+                          )}
                           {availableLorebooks.length === 0 && lorebooksList !== undefined && (
                             <p className="px-3 py-2 text-[0.625rem] text-[var(--muted-foreground)]">
                               {lorebooks.length === 0
@@ -3513,21 +3610,19 @@ export function GameSetupWizard({
                       className="flex min-h-11 w-full items-center justify-between gap-2 text-left text-xs font-medium text-[var(--foreground)]"
                     >
                       {localizeUi("game.setupLore.entries")}
-                      <ChevronDown size={14} />
+                      <ChevronDown
+                        size={14}
+                        className={cn("transition-transform", entryPickerOpened && "rotate-180")}
+                      />
                     </button>
                     {entryPickerOpened && (
                       <>
                         <p className="text-xs text-[var(--muted-foreground)]">
                           {localizeUi("game.setupLore.description")}
                         </p>
-                        {entryQuery.isFetching && (
-                          <p role="status" className="text-xs">
-                            {localizeUi("game.setupLore.loading")}
-                          </p>
-                        )}
                         {entryQuery.isError && (
                           <div className="space-y-2">
-                            <p role="alert" className="text-xs text-[var(--destructive)]">
+                            <p role="alert" className="text-xs text-[var(--marinara-app-accent-static)]">
                               {localizeUi("game.setupLore.error")}
                             </p>
                             <button
@@ -3540,42 +3635,21 @@ export function GameSetupWizard({
                             </button>
                           </div>
                         )}
-                        {eligibleBooks.map((book) => (
-                          <details key={book.id} className="border-b border-[var(--border)] py-1">
-                            <summary className="cursor-pointer py-2 text-xs font-medium">{book.name}</summary>
-                            <div className="max-h-48 overflow-y-auto">
-                              {eligibleEntries
-                                ?.filter((entry) => entry.lorebookId === book.id)
-                                .sort((a, b) => Number(b.constant) - Number(a.constant) || a.order - b.order)
-                                .map((entry) => (
-                                  <label key={entry.id} className="flex min-h-11 items-start gap-2 py-2 text-xs">
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedEntryIds.includes(entry.id)}
-                                      disabled={
-                                        isLoading ||
-                                        (!selectedEntryIds.includes(entry.id) && selectedEntryIds.length >= 100)
-                                      }
-                                      className="mt-0.5 accent-[var(--primary)]"
-                                      onChange={(event) =>
-                                        setActiveLorebookEntryIds(
-                                          event.target.checked
-                                            ? [...selectedEntryIds, entry.id]
-                                            : selectedEntryIds.filter((id) => id !== entry.id),
-                                        )
-                                      }
-                                    />
-                                    <span className="min-w-0 break-words">
-                                      {entry.name || localizeUi("game.setupLore.unnamed")}
-                                    </span>
-                                  </label>
-                                ))}
-                            </div>
-                          </details>
-                        ))}
-                        {!entryQuery.isLoading && eligibleEntries?.length === 0 && (
-                          <p className="text-xs text-[var(--muted-foreground)]">{localizeUi("game.setupLore.empty")}</p>
+                        {!eligibleEntries && !entryQuery.isError && (
+                          <p role="status" className="text-xs">
+                            {localizeUi("game.setupLore.loading")}
+                          </p>
                         )}
+                        <GameSetupLoreEntryPicker
+                          books={eligibleBooks}
+                          selectedEntries={selectedSetupEntries}
+                          isUsable={isUsableSetupEntry}
+                          // Picks from a file still being checked hold their places, so no new pick is
+                          // taken until the check answers (it could push one past the limit unseen).
+                          disabled={isLoading || !eligibleEntries}
+                          onPick={pickSetupEntry}
+                          onUnpick={unpickSetupEntry}
+                        />
                       </>
                     )}
                   </div>
@@ -3956,7 +4030,7 @@ export function GameSetupWizard({
                           <Suspense
                             fallback={
                               <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--muted-foreground)]">
-                                <Loader2 size={14} className="animate-spin" />
+                                <Spinner size="sm" />
                                 {localizeUi("ui.game.gamesetupwizard.loadingAssets")}
                               </div>
                             }
@@ -3981,14 +4055,16 @@ export function GameSetupWizard({
                         <Sparkles size={12} />
                         {localizeUi("settings.sections.gamePresentation.title")}
                       </label>
-                      <select
+                      <Select
+                        label={localizeUi("settings.sections.gamePresentation.title")}
                         value={gamePresentation}
-                        onChange={(event) => setGamePresentation(event.target.value === "anime" ? "anime" : "standard")}
+                        onChange={(next) => setGamePresentation(next === "anime" ? "anime" : "standard")}
                         className={GAME_SETUP_INPUT_CLASS}
-                      >
-                        <option value="standard">{localizeUi("ui.game.gamesetupwizard.standard")}</option>
-                        <option value="anime">{localizeUi("ui.game.gamesetupwizard.storyboardOptimized")}</option>
-                      </select>
+                        options={[
+                          { value: "standard", label: localizeUi("ui.game.gamesetupwizard.standard") },
+                          { value: "anime", label: localizeUi("ui.game.gamesetupwizard.storyboardOptimized") },
+                        ]}
+                      />
                       <p className="mt-1 text-[0.575rem] leading-relaxed text-[var(--muted-foreground)]">
                         {gamePresentation === "anime"
                           ? localizeUi("ui.game.gamesetupwizard.storyboardOptimizedNarrationDescription")
@@ -4252,7 +4328,7 @@ export function GameSetupWizard({
                     >
                       {isLoading ? (
                         <>
-                          <Loader2 size={14} className="animate-spin" />
+                          <Spinner size="sm" />
                           {isDraftingMap
                             ? localizeUi("ui.game.gamesetupwizard.draftingMap")
                             : isLinkingSharedWorld
@@ -4274,7 +4350,7 @@ export function GameSetupWizard({
             </div>
           </motion.div>
         </AnimatePresence>
-      </div>
+      </Modal>
       {spatialTemplatePickerOpen && (
         <CapabilityElement
           packageId="hierarchical-maps"

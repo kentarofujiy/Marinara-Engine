@@ -13,7 +13,6 @@ import { isConnectionFlagFalse, isLanguageGenerationConnection } from "../../lib
 import { useConnectionAccounts } from "../../hooks/use-connection-accounts";
 import { ConnectionSelect } from "./ConnectionSelect";
 import { useEffectiveGenerationParameters } from "../../hooks/use-effective-generation-parameters";
-import { useKeepFocusedFieldAboveKeyboard } from "../../hooks/use-keep-focused-field-above-keyboard";
 // ──────────────────────────────────────────────
 // Full-Page Connection Editor
 // Click a connection → opens this editor (like presets/characters)
@@ -45,7 +44,6 @@ import {
   MessageSquare,
   Check,
   X,
-  Loader2,
   AlertCircle,
   ChevronDown,
   ChevronRight,
@@ -53,6 +51,7 @@ import {
   ImageIcon,
   Film,
   Music,
+  Plus,
   RotateCcw,
   Search,
 } from "lucide-react";
@@ -82,6 +81,7 @@ import { useModelStar } from "../../hooks/use-model-star";
 import { ConnectionModelPicker } from "./ConnectionModelPicker";
 import { groupModelsByAccount } from "../../lib/connection-groups";
 import { BrandMark, ProviderIcon } from "./ProviderIcon";
+import { useBuiltinEmbeddingOption } from "./BuiltinEmbeddingDetail";
 import { SubscriptionUsageWidget } from "./SubscriptionUsageWidget";
 import { priceBadge } from "./CostBadge";
 import { HelpTooltip } from "../ui/HelpTooltip";
@@ -98,6 +98,7 @@ import {
 import {
   PROVIDERS,
   createConnectionSchema,
+  BUILTIN_EMBEDDING_CONNECTION_ID,
   LOCAL_SIDECAR_CONNECTION_ID,
   MODEL_LISTS,
   IMAGE_GENERATION_SOURCES,
@@ -106,6 +107,7 @@ import {
   SPICYAPI_IMAGE_MODELS,
   VIDEO_GENERATION_SOURCES,
   inferImageSource,
+  imageConnectionMakesTransparentPicture,
   isOpenAIGptImageModel,
   isOpenAIGptImage25Model,
   resolveOpenAIImageQuality,
@@ -114,6 +116,7 @@ import {
   hasPlanUsageWindows,
   supportsSubscriptionUsageWidget,
   IMAGE_DEFAULTS_STORAGE_KEY,
+  novelAiRecommendedSettings,
   VIDEO_DEFAULTS_STORAGE_KEY,
   COMFYUI_SAMPLER_OPTIONS,
   COMFYUI_SCHEDULER_OPTIONS,
@@ -152,6 +155,9 @@ import {
   type VideoReferenceUploadExpiry,
   type VideoResolution,
 } from "@marinara-engine/shared";
+import { Spinner } from "../ui/Spinner";
+import { Select } from "../ui/Select";
+import { Checkbox } from "../ui/Checkbox";
 
 /** Links where users can obtain API keys for each provider */
 const DEFAULT_CACHING_AT_DEPTH = 5;
@@ -436,7 +442,7 @@ export function ConnectionEditor({
   const [showUnsavedWarning, setShowUnsavedWarning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
-  useKeepFocusedFieldAboveKeyboard(contentRef);
+  // The window's own body is what scrolls, so the keyboard check reaches it, not just the content inside it.
   // The unsaved and save-error banners sit at the top of the scrolling body; bring them into view when they appear.
   useEffect(() => {
     if (showUnsavedWarning || saveError) contentRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -489,6 +495,9 @@ export function ConnectionEditor({
   const [localDefaultForAgents, setLocalDefaultForAgents] = useState(false);
   const [localEmbeddingModel, setLocalEmbeddingModel] = useState("");
   const [localEmbeddingBaseUrl, setLocalEmbeddingBaseUrl] = useState("");
+  // This Model's own address on its Connection's server ("" = the Connection's address).
+  const [localModelBaseUrl, setLocalModelBaseUrl] = useState("");
+  const [ownAddressOpen, setOwnAddressOpen] = useState(false);
   const [localEmbeddingConnectionId, setLocalEmbeddingConnectionId] = useState("");
   const [localPromptPresetId, setLocalPromptPresetId] = useState("");
   const [localOpenrouterProvider, setLocalOpenrouterProvider] = useState("");
@@ -519,6 +528,7 @@ export function ConnectionEditor({
   const [localMaxTokensOverride, setLocalMaxTokensOverride] = useState<number | null>(null);
   /** "" = Automatic (the catalog decides), else "reads" or "text". */
   const [localImageInput, setLocalImageInput] = useState<"" | "reads" | "text">("");
+  const [localImageTransparency, setLocalImageTransparency] = useState<"" | "supported" | "unsupported">("");
   const [localClaudeFastMode, setLocalClaudeFastMode] = useState(false);
   const [localTreatAsLocalEndpoint, setLocalTreatAsLocalEndpoint] = useState(false);
   const [localDefaultParametersEnabled, setLocalDefaultParametersEnabled] = useState(false);
@@ -593,6 +603,25 @@ export function ConnectionEditor({
     () => normalizeEndpointUrlInput(localEmbeddingBaseUrl, "Embedding endpoint URL"),
     [localEmbeddingBaseUrl],
   );
+  // A chat Model of a Connection with a typed address may use another path on that server (a proxy with one
+  // path per vendor). Its key is the Connection's, so the address must stay on the same server.
+  const accountAddress = linkedAccount?.baseUrl?.trim() ?? "";
+  const canOwnAddress =
+    !!accountId && !!accountAddress && isChatProvider(localProvider) && localProvider === linkedAccount?.provider;
+  const modelBaseUrlValidation = useMemo(() => {
+    const checked = normalizeEndpointUrlInput(localModelBaseUrl, t("connections.ownAddress.label"));
+    if (checked.error || !checked.value) return checked;
+    const origin = (url: string) => {
+      try {
+        return new URL(url).origin;
+      } catch {
+        return "";
+      }
+    };
+    return origin(checked.value) === origin(accountAddress)
+      ? checked
+      : { value: checked.value, error: t("connections.ownAddress.otherServer", { origin: origin(accountAddress) }) };
+  }, [localModelBaseUrl, accountAddress, t]);
 
   // Populate from server
   useEffect(() => {
@@ -622,6 +651,8 @@ export function ConnectionEditor({
     setLocalDefaultForAgents(c.defaultForAgents === "true" || c.defaultForAgents === true);
     setLocalEmbeddingModel((c.embeddingModel as string) ?? "");
     setLocalEmbeddingBaseUrl((c.embeddingBaseUrl as string) ?? "");
+    setLocalModelBaseUrl((c.modelBaseUrl as string | null | undefined) ?? "");
+    setOwnAddressOpen(!!(c.modelBaseUrl as string | null | undefined)?.trim());
     setLocalEmbeddingConnectionId((c.embeddingConnectionId as string) ?? "");
     setLocalPromptPresetId((c.promptPresetId as string) ?? "");
     setLocalOpenrouterProvider((c.openrouterProvider as string) ?? "");
@@ -687,6 +718,9 @@ export function ConnectionEditor({
     setLocalAudioGenerationFormat(c.audioGenerationFormat === "chat_completions" ? "chat_completions" : "binary");
     setLocalMaxTokensOverride(typeof c.maxTokensOverride === "number" ? (c.maxTokensOverride as number) : null);
     setLocalImageInput(c.imageInput === "reads" || c.imageInput === "text" ? c.imageInput : "");
+    setLocalImageTransparency(
+      c.imageTransparency === "supported" || c.imageTransparency === "unsupported" ? c.imageTransparency : "",
+    );
     setLocalClaudeFastMode(c.claudeFastMode === "true" || c.claudeFastMode === true);
     setLocalTreatAsLocalEndpoint(c.treatAsLocalEndpoint === "true" || c.treatAsLocalEndpoint === true);
     const imageCaptioningDefaults = parseConnectionImageCaptioningDefaults(c.defaultParameters);
@@ -823,6 +857,15 @@ export function ConnectionEditor({
   const supportsGptImageQuality =
     localProvider === "image_generation" && selectedImageService === "openai" && isOpenAIGptImageModel(localModel);
   const effectiveImageGenerationQuality = resolveOpenAIImageQuality(localImageGenerationQuality, localModel);
+  /** What Automatic means for this Model: whether it is one known to draw see-through pictures. */
+  const imageTransparencyAutomatic =
+    localProvider === "image_generation" &&
+    imageConnectionMakesTransparentPicture({
+      source: selectedImageService || localModel,
+      baseUrl: localBaseUrl,
+      serviceHint: selectedImageService || localModel,
+      model: localModel,
+    });
   const selectedVideoService =
     localProvider === "video_generation"
       ? localVideoGenerationSource || localVideoService || effectiveVideoGenerationSource
@@ -1010,6 +1053,10 @@ export function ConnectionEditor({
       setSaveError(embeddingBaseUrlValidation.error);
       throw new Error(embeddingBaseUrlValidation.error);
     }
+    if (canOwnAddress && modelBaseUrlValidation.error) {
+      setSaveError(modelBaseUrlValidation.error);
+      throw new Error(modelBaseUrlValidation.error);
+    }
     const isImageProvider = localProvider === "image_generation";
     const isVideoProvider = localProvider === "video_generation";
     const isAudioProvider = localProvider === "audio";
@@ -1036,13 +1083,15 @@ export function ConnectionEditor({
       maxRequestsPerMinute: localMaxRequestsPerMinute,
       enableCaching: localEnableCaching,
       anthropicExtendedCacheTtl:
-        (localProvider === "anthropic" && localEnableCaching) || localProvider === "claude_subscription"
+        ((localProvider === "anthropic" || localProvider === "openrouter") && localEnableCaching) ||
+        localProvider === "claude_subscription"
           ? localAnthropicExtendedCacheTtl
           : false,
       cachingAtDepth: localCachingAtDepth,
       defaultForAgents: localDefaultForAgents,
       embeddingModel: supportsDirectEmbeddings ? localEmbeddingModel : existingEmbeddingModel,
       embeddingBaseUrl: supportsDirectEmbeddings ? embeddingBaseUrlValidation.value : existingEmbeddingBaseUrl,
+      ...(canOwnAddress ? { modelBaseUrl: modelBaseUrlValidation.value } : {}),
       embeddingConnectionId: localEmbeddingConnectionId || null,
       promptPresetId: !isMediaProvider ? localPromptPresetId || null : null,
       openrouterProvider: localOpenrouterProvider || null,
@@ -1058,6 +1107,7 @@ export function ConnectionEditor({
       imagePromptInstructions: isImageProvider ? normalizeImagePromptInstructions(localImagePromptInstructions) : null,
       videoPromptInstructions: isVideoProvider ? normalizeVideoPromptInstructions(localVideoPromptInstructions) : null,
       imageGenerationQuality: isImageProvider ? effectiveImageGenerationQuality : "auto",
+      imageTransparency: isImageProvider ? localImageTransparency || null : null,
       videoGenerationSource: isVideoProvider ? selectedVideoProvider || null : null,
       videoService: isVideoProvider
         ? selectedVideoProvider === "swarmui"
@@ -1171,6 +1221,11 @@ export function ConnectionEditor({
             localDefaultParameters.customParameters,
           ),
         });
+      } else if (localProvider === "decision") {
+        await saveConnectionDefaults.mutateAsync({
+          id: connectionDetailId,
+          params: decisionDefaultsToSave(localDefaultParameters.customHeaders),
+        });
       } else if (isVideoProvider) {
         const nextVideoDefaults = localVideoDefaults
           ? sanitizeVideoGenerationProfile({ ...localVideoDefaults, service: selectedVideoDefaultsService })
@@ -1194,6 +1249,9 @@ export function ConnectionEditor({
       }
       if (supportsDirectEmbeddings && embeddingBaseUrlValidation.value !== localEmbeddingBaseUrl.trim()) {
         setLocalEmbeddingBaseUrl(embeddingBaseUrlValidation.value);
+      }
+      if (canOwnAddress && modelBaseUrlValidation.value !== localModelBaseUrl.trim()) {
+        setLocalModelBaseUrl(modelBaseUrlValidation.value);
       }
       setDirty(false);
       onSaved?.();
@@ -1236,6 +1294,9 @@ export function ConnectionEditor({
     localEmbeddingModel,
     localEmbeddingBaseUrl,
     embeddingBaseUrlValidation,
+    canOwnAddress,
+    localModelBaseUrl,
+    modelBaseUrlValidation,
     localEmbeddingConnectionId,
     localPromptPresetId,
     localOpenrouterProvider,
@@ -1248,6 +1309,7 @@ export function ConnectionEditor({
     effectiveImageGenerationQuality,
     localMaxTokensOverride,
     localImageInput,
+    localImageTransparency,
     localClaudeFastMode,
     localTreatAsLocalEndpoint,
     localDefaultParametersEnabled,
@@ -1333,12 +1395,14 @@ export function ConnectionEditor({
           )
         : isAudioProvider || isGenerativeAudioProvider
           ? null
-          : languageDefaultsToSave(
-              localDefaultParametersEnabled,
-              localDefaultParameters,
-              localImageCaptioningEnabled,
-              localImageCaptioningConnectionId,
-            );
+          : localProvider === "decision"
+            ? decisionDefaultsToSave(localDefaultParameters.customHeaders)
+            : languageDefaultsToSave(
+                localDefaultParametersEnabled,
+                localDefaultParameters,
+                localImageCaptioningEnabled,
+                localImageCaptioningConnectionId,
+              );
     const imageService = isImageProvider ? localImageGenerationSource || localImageService || null : null;
     const videoProvider = isVideoProvider ? selectedVideoProvider || null : null;
     const videoService = isVideoProvider
@@ -1365,7 +1429,8 @@ export function ConnectionEditor({
       defaultParameters,
       enableCaching: localEnableCaching,
       anthropicExtendedCacheTtl:
-        (localProvider === "anthropic" && localEnableCaching) || localProvider === "claude_subscription"
+        ((localProvider === "anthropic" || localProvider === "openrouter") && localEnableCaching) ||
+        localProvider === "claude_subscription"
           ? localAnthropicExtendedCacheTtl
           : false,
       cachingAtDepth: localCachingAtDepth,
@@ -1423,6 +1488,7 @@ export function ConnectionEditor({
       imagePromptInstructions: isImageProvider ? normalizeImagePromptInstructions(localImagePromptInstructions) : null,
       videoPromptInstructions: isVideoProvider ? normalizeVideoPromptInstructions(localVideoPromptInstructions) : null,
       imageGenerationQuality: isImageProvider ? effectiveImageGenerationQuality : "auto",
+      imageTransparency: isImageProvider ? localImageTransparency || null : null,
       comfyuiWorkflow:
         isImageProvider || (isVideoProvider && (videoProvider === "comfyui" || videoProvider === "swarmui"))
           ? localComfyuiWorkflow || null
@@ -1476,6 +1542,7 @@ export function ConnectionEditor({
     localImagePromptInstructions,
     localVideoPromptInstructions,
     effectiveImageGenerationQuality,
+    localImageTransparency,
     localComfyuiWorkflow,
     localClaudeFastMode,
     selectedImageDefaultsService,
@@ -1826,7 +1893,8 @@ export function ConnectionEditor({
   // keep their own endpoint (decision 20), so only that field stays here.
   const accountLinked = !!accountId;
   // Every saved chat Model has a star (decision 30); media Models have none.
-  const canUnstar = accountLinked && isChatProvider(localProvider);
+  // The Default model (no model id) has no star; Delete removes it.
+  const canUnstar = accountLinked && isChatProvider(localProvider) && !!localModel.trim();
   // The server keeps a Model's own address only when its kind differs from the account's (an image
   // Model on a chat account) or for a TypeSafe Decision (#7084); otherwise an edit here was dropped.
   const hasOwnEndpoint =
@@ -1837,9 +1905,11 @@ export function ConnectionEditor({
   const isLocalAuthProvider = isLocalAuthConnectionProvider(localProvider);
   const supportsDirectEmbeddingConfig = providerSupportsDirectEmbeddingConfig(localProvider);
   // The server embeds with the Embedding Connection's own model when it has one, else with the one typed here.
+  const builtinEmbeddingOption = useBuiltinEmbeddingOption(localEmbeddingConnectionId);
   const canTestEmbedding =
     !!localEmbeddingModel.trim() ||
     localEmbeddingConnectionId === LOCAL_SIDECAR_CONNECTION_ID ||
+    localEmbeddingConnectionId === BUILTIN_EMBEDDING_CONNECTION_ID ||
     !!((allConnections ?? []) as Array<{ id: string; embeddingModel?: string | null }>)
       .find((row) => row.id === localEmbeddingConnectionId)
       ?.embeddingModel?.trim();
@@ -1850,8 +1920,7 @@ export function ConnectionEditor({
     <>
       <div className="rounded-xl border border-[var(--border)] px-3 py-2.5">
         <label className="flex cursor-pointer items-start gap-2.5">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={localShowUsageWidget}
             onChange={(e) => {
               setLocalShowUsageWidget(e.target.checked);
@@ -1868,8 +1937,7 @@ export function ConnectionEditor({
         {showsPlanUsageWindows && localShowUsageWidget && (
           <div className="mt-2 ml-[1.625rem] flex flex-wrap gap-x-5 gap-y-1.5">
             <label className="flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={localShowUsageFiveHour}
                 onChange={(e) => {
                   setLocalShowUsageFiveHour(e.target.checked);
@@ -1880,8 +1948,7 @@ export function ConnectionEditor({
               {localizeUi("ui.connections.connectioneditor.planFiveHourWindow")}
             </label>
             <label className="flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={localShowUsageWeekly}
                 onChange={(e) => {
                   setLocalShowUsageWeekly(e.target.checked);
@@ -1906,7 +1973,9 @@ export function ConnectionEditor({
     </>
   );
   const canTreatAsLocalEndpoint = canProviderTreatAsLocalEndpoint(localProvider);
-  const canSendTestMessage = isGrokSubscriptionProvider || Boolean(localModel.trim());
+  // The Default model sends no model id; its server answers with the model it has loaded.
+  const usesLoadedModel = !!linkedAccount?.loadedModel && isChatProvider(localProvider) && !localModel.trim();
+  const canSendTestMessage = isGrokSubscriptionProvider || usesLoadedModel || Boolean(localModel.trim());
 
   if (!connectionDetailId) return null;
 
@@ -1941,7 +2010,7 @@ export function ConnectionEditor({
         disabled={audioTestPending || !connectionDetailId || !localAudioMusic}
         className="flex items-center gap-1.5 rounded-xl bg-[var(--marinara-app-accent-static)]/10 px-4 py-2.5 text-xs font-medium text-[var(--marinara-app-accent-static)] ring-1 ring-[var(--marinara-app-accent-static)]/20 transition-all hover:bg-[var(--marinara-app-accent-static)]/20 active:scale-[0.98] disabled:opacity-50"
       >
-        {audioTestPending ? <Loader2 size="0.8125rem" className="animate-spin" /> : <Music size="0.8125rem" />}
+        {audioTestPending ? <Spinner size="sm" /> : <Music size="0.8125rem" />}
         {t(
           audioTestPending
             ? "connections.audioGeneration.testMusicGenerating"
@@ -1980,11 +2049,7 @@ export function ConnectionEditor({
             disabled={testConnection.isPending}
             className="mari-chrome-control px-3"
           >
-            {testConnection.isPending ? (
-              <Loader2 size="0.8125rem" className="animate-spin" />
-            ) : (
-              <Wifi size="0.8125rem" />
-            )}
+            {testConnection.isPending ? <Spinner size="sm" /> : <Wifi size="0.8125rem" />}
             {localizeUi("ui.connections.connectioneditor.testConnection")}
           </button>
         )}
@@ -1994,11 +2059,7 @@ export function ConnectionEditor({
             disabled={testMessage.isPending || !canSendTestMessage}
             className="mari-chrome-control px-3"
           >
-            {testMessage.isPending ? (
-              <Loader2 size="0.8125rem" className="animate-spin" />
-            ) : (
-              <MessageSquare size="0.8125rem" />
-            )}
+            {testMessage.isPending ? <Spinner size="sm" /> : <MessageSquare size="0.8125rem" />}
             {localizeUi("ui.connections.connectioneditor.sendTestMessage")}
           </button>
         )}
@@ -2009,11 +2070,7 @@ export function ConnectionEditor({
             className="mari-chrome-control px-3"
             title={dirty ? localizeUi("ui.connections.connectioneditor.saveFirstToTestImageGeneration") : undefined}
           >
-            {testImageGeneration.isPending ? (
-              <Loader2 size="0.8125rem" className="animate-spin" />
-            ) : (
-              <ImageIcon size="0.8125rem" />
-            )}
+            {testImageGeneration.isPending ? <Spinner size="sm" /> : <ImageIcon size="0.8125rem" />}
             {localizeUi("ui.connections.connectioneditor.testImage")}
           </button>
         )}
@@ -2024,11 +2081,7 @@ export function ConnectionEditor({
             className="mari-chrome-control px-3"
             title={dirty ? localizeUi("ui.connections.connectioneditor.saveFirstToTestVideoGeneration") : undefined}
           >
-            {testVideoGeneration.isPending ? (
-              <Loader2 size="0.8125rem" className="animate-spin" />
-            ) : (
-              <Film size="0.8125rem" />
-            )}
+            {testVideoGeneration.isPending ? <Spinner size="sm" /> : <Film size="0.8125rem" />}
             {localizeUi("ui.connections.connectioneditor.testVideo")}
           </button>
         )}
@@ -2039,11 +2092,7 @@ export function ConnectionEditor({
             className="mari-chrome-control px-3"
             title={localizeUi("ui.connections.connectioneditor.verifyWhichModelTheSdkActuallyBillsAgainstCatches")}
           >
-            {diagnoseClaudeSubscription.isPending ? (
-              <Loader2 size="0.8125rem" className="animate-spin" />
-            ) : (
-              <AlertCircle size="0.8125rem" />
-            )}
+            {diagnoseClaudeSubscription.isPending ? <Spinner size="sm" /> : <AlertCircle size="0.8125rem" />}
             {localizeUi("ui.connections.connectioneditor.diagnoseModelRouting")}
           </button>
         )}
@@ -2255,30 +2304,35 @@ export function ConnectionEditor({
               <label className="block text-xs" htmlFor="decision-credentials">
                 {t("connections.decision.credentials")}
               </label>
-              <select
+              <Select
                 id="decision-credentials"
+                label={t("connections.decision.credentials")}
                 value={localCredentialsFrom}
                 className="mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
-                onChange={(event) => {
-                  setLocalCredentialsFrom(event.target.value);
+                onChange={(next) => {
+                  setLocalCredentialsFrom(next);
                   setLocalApiKey("");
                   setClearStoredApiKeyOnSave(true);
                   markDirty();
                 }}
-              >
-                <option value="">{t("connections.decision.separateKey")}</option>
-                {localCredentialsFrom &&
-                  !credentialSources(localDecisionSource).some((row) => row.id === localCredentialsFrom) && (
-                    <option value={localCredentialsFrom} disabled>
-                      {t("connections.decision.errors.needs_relinking")}
-                    </option>
-                  )}
-                {credentialSources(localDecisionSource).map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {t("connections.decision.useKeyFrom", { name: row.name })}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: t("connections.decision.separateKey") },
+                  ...(localCredentialsFrom &&
+                  !credentialSources(localDecisionSource).some((row) => row.id === localCredentialsFrom)
+                    ? [
+                        {
+                          value: localCredentialsFrom,
+                          label: t("connections.decision.errors.needs_relinking"),
+                          disabledReason: t("connections.decision.errors.needs_relinking"),
+                        },
+                      ]
+                    : []),
+                  ...credentialSources(localDecisionSource).map((row) => ({
+                    value: row.id,
+                    label: t("connections.decision.useKeyFrom", { name: row.name }),
+                  })),
+                ]}
+              />
               {localCredentialsFrom && (
                 <p className="text-xs text-[var(--muted-foreground)]">
                   {t(
@@ -2328,6 +2382,19 @@ export function ConnectionEditor({
               default: defaultDecisionTimeoutMs(localDecisionSource) / 1000,
             })}
           </p>
+          {/* Sent with each decision request, such as NanoGPT's x-billing-mode: paygo (#9310). */}
+          <CustomParametersInput
+            headers
+            value={localDefaultParameters.customHeaders ?? {}}
+            onChange={(next) => {
+              const headers = next as Record<string, string>;
+              setLocalDefaultParameters((current) => ({
+                ...current,
+                customHeaders: Object.keys(headers).length > 0 ? headers : undefined,
+              }));
+              markDirty();
+            }}
+          />
         </section>
       )}
     </>
@@ -2492,31 +2559,21 @@ export function ConnectionEditor({
             <label className="block text-xs font-medium text-[var(--muted-foreground)] mb-1.5">
               {localizeUi("ui.connections.connectioneditor.embeddingConnection")}
             </label>
-            <select
-              value={localEmbeddingConnectionId}
-              onChange={(e) => {
-                setLocalEmbeddingConnectionId(e.target.value);
+            <ConnectionSelect
+              job={t("connections.picker.job.embeddings")}
+              kind="chat"
+              aria-label={localizeUi("ui.connections.connectioneditor.embeddingConnection")}
+              value={localEmbeddingConnectionId || null}
+              onChange={(next) => {
+                setLocalEmbeddingConnectionId(next ?? "");
                 markDirty();
               }}
+              defaultLabel={localizeUi("ui.connections.connectioneditor.sameAsThisConnection")}
+              includeLocalSidecar={import.meta.env.VITE_MARINARA_LITE !== "true"}
+              rowFilter={(row) => row.id !== connectionDetailId && isChatProvider(row.provider)}
               className="mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
-            >
-              <option value="">{localizeUi("ui.connections.connectioneditor.sameAsThisConnection")}</option>
-              {import.meta.env.VITE_MARINARA_LITE !== "true" && (
-                <option value={LOCAL_SIDECAR_CONNECTION_ID}>
-                  {localizeUi("ui.connections.connectioneditor.localModelSidecar")}
-                </option>
-              )}
-              {((allConnections ?? []) as Record<string, unknown>[])
-                .filter((c) => c.id !== connectionDetailId && isChatProvider(c.provider))
-                .map((c) => (
-                  <option key={c.id as string} value={c.id as string}>
-                    {c.name as string}
-                    {c.embeddingModel
-                      ? localizeUi("ui.connections.connectioneditor.value1", { value1: c.embeddingModel })
-                      : ""}
-                  </option>
-                ))}
-            </select>
+              extraOptions={builtinEmbeddingOption ? [builtinEmbeddingOption] : []}
+            />
           </div>
 
           <div className="mt-3 space-y-3">
@@ -2526,11 +2583,7 @@ export function ConnectionEditor({
               disabled={testEmbedding.isPending || !canTestEmbedding}
               className="mari-chrome-control px-3"
             >
-              {testEmbedding.isPending ? (
-                <Loader2 size="0.8125rem" className="animate-spin" />
-              ) : (
-                <Search size="0.8125rem" />
-              )}
+              {testEmbedding.isPending ? <Spinner size="sm" /> : <Search size="0.8125rem" />}
               {t("connections.embeddingTest.button")}
             </button>
             {embeddingTestResult && (
@@ -2616,7 +2669,9 @@ export function ConnectionEditor({
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold">{localName || localModel}</h2>
             <p className="truncate text-[0.6875rem] text-[var(--muted-foreground)]">
-              {[localModel, linkedAccount?.name].filter(Boolean).join(" · ")}
+              {[usesLoadedModel ? t("connections.loadedModel.subtitle") : localModel, linkedAccount?.name]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
           </div>
         </div>
@@ -3056,8 +3111,7 @@ export function ConnectionEditor({
                       placeholder={localizeUi("ui.connections.connectioneditor.leaveEmptyToKeepExistingKey")}
                     />
                     <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-1.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={clearStoredManagementTokenOnSave}
                         onChange={(e) => {
                           setClearStoredManagementTokenOnSave(e.target.checked);
@@ -3147,6 +3201,50 @@ export function ConnectionEditor({
               )}
             </>
           )}
+
+          {/* ── Own address: another path on the Connection's server, for this Model only ── */}
+          {canOwnAddress &&
+            (ownAddressOpen ? (
+              <FieldGroup label={t("connections.ownAddress.label")} help={t("connections.ownAddress.help")}>
+                <input
+                  data-own-address
+                  value={localModelBaseUrl}
+                  onChange={(e) => {
+                    setLocalModelBaseUrl(e.target.value);
+                    markDirty();
+                  }}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  inputMode="url"
+                  className={cn(
+                    "mari-chrome-field h-11 w-full px-3 font-mono text-xs max-sm:text-base md:h-9",
+                    modelBaseUrlValidation.error ? "border-[var(--destructive)]" : undefined,
+                  )}
+                  placeholder={accountAddress}
+                />
+                {modelBaseUrlValidation.error ? (
+                  <p className="mt-1 text-[0.625rem] text-[var(--destructive)]">{modelBaseUrlValidation.error}</p>
+                ) : modelBaseUrlValidation.value && modelBaseUrlValidation.value !== localModelBaseUrl.trim() ? (
+                  <p className="mt-1 text-[0.625rem] text-[var(--muted-foreground)]">
+                    {localizeUi("ui.connections.connectioneditor.willSaveAs")} {modelBaseUrlValidation.value}
+                  </p>
+                ) : null}
+                <p className="mt-1 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)] [overflow-wrap:anywhere]">
+                  {t("connections.ownAddress.hint", { address: accountAddress })}
+                </p>
+              </FieldGroup>
+            ) : (
+              <button
+                type="button"
+                data-own-address-add
+                onClick={() => setOwnAddressOpen(true)}
+                className="flex min-h-11 items-center gap-1.5 rounded-lg text-xs font-semibold text-[var(--marinara-chat-chrome-accent,var(--foreground))] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)] md:min-h-8"
+              >
+                <Plus size="0.875rem" aria-hidden />
+                {t("connections.ownAddress.add")}
+              </button>
+            ))}
 
           {/* ── Image Service (only for image_generation provider) ── */}
           {!accountLinked && localProvider === "image_generation" && (
@@ -3419,20 +3517,22 @@ export function ConnectionEditor({
               </label>
               {localAudioGenerationSource === "custom" && (
                 <div className="space-y-3">
-                  <label className="block space-y-1.5">
+                  <div className="block space-y-1.5">
                     <span className="text-xs">{t("connections.gameAudio.format")}</span>
-                    <select
+                    <Select
+                      label={t("connections.gameAudio.format")}
                       value={localAudioGenerationFormat}
-                      onChange={(event) => {
-                        setLocalAudioGenerationFormat(event.target.value as "binary" | "chat_completions");
+                      onChange={(next) => {
+                        setLocalAudioGenerationFormat(next as "binary" | "chat_completions");
                         markDirty();
                       }}
                       className="w-full rounded-xl bg-[var(--secondary)] px-3 py-2.5 text-sm ring-1 ring-[var(--border)]"
-                    >
-                      <option value="binary">{t("connections.gameAudio.binary")}</option>
-                      <option value="chat_completions">{t("connections.gameAudio.chatCompletions")}</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: "binary", label: t("connections.gameAudio.binary") },
+                        { value: "chat_completions", label: t("connections.gameAudio.chatCompletions") },
+                      ]}
+                    />
+                  </div>
                   {(
                     [
                       ["music", localAudioMusicEndpoint, setLocalAudioMusicEndpoint],
@@ -3517,6 +3617,9 @@ export function ConnectionEditor({
               accountName={linkedAccount?.name}
               builtInModels={providerModels}
               onChoose={async (choice) => selectModel(choice)}
+              // The Grok CLI keeps its own "Use the Grok CLI default" button above.
+              offerDefault={!isGrokSubscriptionProvider}
+              onPickDefault={() => selectModel({ model: "" })}
             />
             {!!selectedModelInfo?.context && (
               <p className="mt-2 flex flex-wrap gap-x-4 text-[0.6875rem] text-[var(--muted-foreground)]">
@@ -3549,19 +3652,20 @@ export function ConnectionEditor({
           {/* ── Image reading ── */}
           {isChatProvider(localProvider) && (
             <FieldGroup label={t("connections.editor.imageInput.label")}>
-              <select
+              <Select
                 value={localImageInput}
-                aria-label={t("connections.editor.imageInput.label")}
-                onChange={(event) => {
-                  setLocalImageInput(event.target.value as "" | "reads" | "text");
+                label={t("connections.editor.imageInput.label")}
+                onChange={(next) => {
+                  setLocalImageInput(next as "" | "reads" | "text");
                   markDirty();
                 }}
                 className="mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
-              >
-                <option value="">{t("connections.editor.imageInput.auto")}</option>
-                <option value="reads">{t("connections.editor.imageInput.reads")}</option>
-                <option value="text">{t("connections.editor.imageInput.text")}</option>
-              </select>
+                options={[
+                  { value: "", label: t("connections.editor.imageInput.auto") },
+                  { value: "reads", label: t("connections.editor.imageInput.reads") },
+                  { value: "text", label: t("connections.editor.imageInput.text") },
+                ]}
+              />
             </FieldGroup>
           )}
 
@@ -3711,25 +3815,57 @@ export function ConnectionEditor({
 
           {supportsGptImageQuality && (
             <FieldGroup label={localizeUi("ui.connections.connectioneditor.gptImageQuality")}>
-              <select
+              <Select
+                label={localizeUi("ui.connections.connectioneditor.gptImageQuality")}
                 value={effectiveImageGenerationQuality}
-                onChange={(event) => {
-                  setLocalImageGenerationQuality(event.target.value as ImageGenerationQuality);
+                onChange={(next) => {
+                  setLocalImageGenerationQuality(next as ImageGenerationQuality);
                   markDirty();
                 }}
                 className="mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
-              >
-                <option value="auto">{localizeUi("ui.connections.connectioneditor.imageQualityAuto")}</option>
-                <option value="low">{localizeUi("ui.connections.connectioneditor.imageQualityLow")}</option>
-                <option value="medium">{localizeUi("ui.connections.connectioneditor.imageQualityMedium")}</option>
-                <option value="high">{localizeUi("ui.connections.connectioneditor.imageQualityHigh")}</option>
-                {isOpenAIGptImage25Model(localModel) && (
-                  <>
-                    <option value="xhigh">{localizeUi("ui.connections.connectioneditor.imageQualityExtraHigh")}</option>
-                    <option value="max">{localizeUi("ui.connections.connectioneditor.imageQualityMax")}</option>
-                  </>
-                )}
-              </select>
+                options={[
+                  { value: "auto", label: localizeUi("ui.connections.connectioneditor.imageQualityAuto") },
+                  { value: "low", label: localizeUi("ui.connections.connectioneditor.imageQualityLow") },
+                  { value: "medium", label: localizeUi("ui.connections.connectioneditor.imageQualityMedium") },
+                  { value: "high", label: localizeUi("ui.connections.connectioneditor.imageQualityHigh") },
+                  ...(isOpenAIGptImage25Model(localModel)
+                    ? [
+                        { value: "xhigh", label: localizeUi("ui.connections.connectioneditor.imageQualityExtraHigh") },
+                        { value: "max", label: localizeUi("ui.connections.connectioneditor.imageQualityMax") },
+                      ]
+                    : []),
+                ]}
+              />
+            </FieldGroup>
+          )}
+
+          {/* ── Transparent backgrounds ── */}
+          {localProvider === "image_generation" && (
+            <FieldGroup
+              label={t("connections.editor.imageTransparency.label")}
+              help={t("connections.editor.imageTransparency.help")}
+            >
+              <Select
+                label={t("connections.editor.imageTransparency.label")}
+                value={localImageTransparency}
+                onChange={(next) => {
+                  setLocalImageTransparency((next ?? "") as "" | "supported" | "unsupported");
+                  markDirty();
+                }}
+                className="mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
+                options={[
+                  {
+                    value: "",
+                    label: t(
+                      imageTransparencyAutomatic
+                        ? "connections.editor.imageTransparency.autoSupported"
+                        : "connections.editor.imageTransparency.autoUnsupported",
+                    ),
+                  },
+                  { value: "supported", label: t("connections.editor.imageTransparency.supported") },
+                  { value: "unsupported", label: t("connections.editor.imageTransparency.unsupported") },
+                ]}
+              />
             </FieldGroup>
           )}
 
@@ -3856,21 +3992,19 @@ export function ConnectionEditor({
           {/* ── Prompt Preset Override ── */}
           {!isMediaGenerationProvider && (
             <FieldGroup label={localizeUi("ui.connections.connectioneditor.promptPresetOverride")}>
-              <select
+              <Select
+                label={localizeUi("ui.connections.connectioneditor.promptPresetOverride")}
                 value={localPromptPresetId}
-                onChange={(e) => {
-                  setLocalPromptPresetId(e.target.value);
+                onChange={(next) => {
+                  setLocalPromptPresetId(next);
                   markDirty();
                 }}
                 className="mari-preset-native-select mari-chrome-field h-11 w-full px-3 text-xs md:h-9"
-              >
-                <option value="">{localizeUi("ui.connections.connectioneditor.useChatSPromptPreset")}</option>
-                {(allPresets ?? []).map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: localizeUi("ui.connections.connectioneditor.useChatSPromptPreset") },
+                  ...(allPresets ?? []).map((preset) => ({ value: preset.id, label: preset.name })),
+                ]}
+              />
             </FieldGroup>
           )}
 
@@ -3920,7 +4054,7 @@ export function ConnectionEditor({
             </FieldGroup>
           )}
 
-          {/* ── Prompt Caching (Anthropic + compatible OpenRouter models) ── */}
+          {/* ── Prompt Caching (Anthropic, and Claude, Gemini and Qwen on OpenRouter) ── */}
           {(localProvider === "anthropic" || localProvider === "openrouter") && (
             <FieldGroup label={localizeUi("ui.connections.connectioneditor.promptCaching")}>
               <SettingsSwitch
@@ -3939,7 +4073,7 @@ export function ConnectionEditor({
                       "ui.connections.connectioneditor.onOpenrouterAddsCacheControlForModelsThatSupportExplicitCaching",
                     )}
               </p>
-              {localProvider === "anthropic" && localEnableCaching && (
+              {localEnableCaching && (
                 <div className="mt-2 space-y-2">
                   <SettingsSwitch
                     label={localizeUi("ui.connections.connectioneditor.extendedTokenCaching1Hour")}
@@ -4003,14 +4137,15 @@ export function ConnectionEditor({
                   className="p-1"
                 />
                 {localVideoDefaults.seedance.temporaryPublicReferenceUploadEnabled && (
-                  <label className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] px-2 py-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] px-2 py-1.5">
                     <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                       {localizeUi("ui.connections.connectioneditor.temporaryLinkLifetime")}
                     </span>
-                    <select
+                    <Select
+                      label={localizeUi("ui.connections.connectioneditor.temporaryLinkLifetime")}
                       value={localVideoDefaults.seedance.temporaryPublicReferenceUploadExpiry}
-                      onChange={(event) => {
-                        const expiry = event.target.value as VideoReferenceUploadExpiry;
+                      onChange={(next) => {
+                        const expiry = next as VideoReferenceUploadExpiry;
                         setLocalVideoDefaults(
                           sanitizeVideoGenerationProfile({
                             ...localVideoDefaults,
@@ -4024,14 +4159,9 @@ export function ConnectionEditor({
                         markDirty();
                       }}
                       className="mari-chrome-field mari-chrome-field--compact h-8 px-2 text-xs"
-                    >
-                      {VIDEO_REFERENCE_UPLOAD_EXPIRY_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={VIDEO_REFERENCE_UPLOAD_EXPIRY_OPTIONS}
+                    />
+                  </div>
                 )}
                 <p className="px-1 text-[0.55rem] leading-relaxed text-[var(--muted-foreground)]">
                   {localizeUi("ui.connections.connectioneditor.keepThisOffIfYouDoNotWantLocal")}
@@ -4446,7 +4576,7 @@ function ImageGenerationDefaultsPanel({
                 max={4_294_967_295}
                 onCommit={updateSeed}
               />
-              <label className="flex flex-col gap-1 rounded-lg border border-[var(--border)] px-3 py-2">
+              <div className="flex flex-col gap-1 rounded-lg border border-[var(--border)] px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                     {localizeUi("ui.connections.imagegenerationdefaultspanel.styleProfile")}
@@ -4461,25 +4591,23 @@ function ImageGenerationDefaultsPanel({
                     </button>
                   )}
                 </div>
-                <select
+                <Select
+                  label={localizeUi("ui.connections.imagegenerationdefaultspanel.styleProfile")}
                   value={value.styleProfileId ?? ""}
-                  onChange={(event) => updateStyleProfile(event.target.value)}
+                  onChange={updateStyleProfile}
                   className="mari-chrome-field mari-chrome-field--compact h-8 px-2 text-xs"
-                >
-                  <option value="">{localizeUi("ui.connections.imagegenerationdefaultspanel.useGlobalDefault")}</option>
-                  {styleProfiles.profiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: "", label: localizeUi("ui.connections.imagegenerationdefaultspanel.useGlobalDefault") },
+                    ...styleProfiles.profiles.map((profile) => ({ value: profile.id, label: profile.name })),
+                  ]}
+                />
                 {suggestedStyleProfile && (
                   <span className="text-[0.55rem] text-[var(--muted-foreground)]">
                     {localizeUi("ui.connections.imagegenerationdefaultspanel.suggestedFromModelSource")}{" "}
                     {suggestedStyleProfile.name}
                   </span>
                 )}
-              </label>
+              </div>
               {service === "automatic1111" ? (
                 <>
                   <NumberSetting
@@ -4548,11 +4676,16 @@ function ImageGenerationDefaultsPanel({
                 </>
               ) : (
                 <>
+                  {/* Left empty, each sends NovelAI's own default for the connection's model. */}
                   <NumberSetting
                     label={localizeUi("ui.connections.imagegenerationdefaultspanel.steps")}
                     value={novelai.steps}
                     min={1}
                     max={150}
+                    placeholder={localizeUi("ui.connections.imagegenerationdefaultspanel.novelaiAutomaticValue", {
+                      value: novelAiRecommendedSettings(model).steps,
+                    })}
+                    onClear={() => updateNovelAi({ steps: null })}
                     onCommit={(steps) => updateNovelAi({ steps })}
                   />
                   <NumberSetting
@@ -4561,6 +4694,10 @@ function ImageGenerationDefaultsPanel({
                     min={0}
                     max={30}
                     integer={false}
+                    placeholder={localizeUi("ui.connections.imagegenerationdefaultspanel.novelaiAutomaticValue", {
+                      value: novelAiRecommendedSettings(model).promptGuidance,
+                    })}
+                    onClear={() => updateNovelAi({ promptGuidance: null })}
                     onCommit={(promptGuidance) => updateNovelAi({ promptGuidance })}
                   />
                   <NumberSetting
@@ -4720,6 +4857,14 @@ function ImageGenerationDefaultsPanel({
                   )}
                   checked={novelai.dynamicResolutionBySubjectCount}
                   onChange={(checked) => updateNovelAi({ dynamicResolutionBySubjectCount: checked })}
+                  className="border border-[var(--border)] px-3 py-2"
+                  labelClassName="text-[var(--foreground)]"
+                />
+                <SettingsCheckbox
+                  label={localizeUi("ui.connections.imagegenerationdefaultspanel.novelaiBackgroundDataset")}
+                  description={localizeUi("ui.connections.imagegenerationdefaultspanel.novelaiBackgroundDatasetHelp")}
+                  checked={novelai.backgroundDataset}
+                  onChange={(checked) => updateNovelAi({ backgroundDataset: checked })}
                   className="border border-[var(--border)] px-3 py-2"
                   labelClassName="text-[var(--foreground)]"
                 />
@@ -5039,11 +5184,12 @@ function VideoGenerationDefaultsPanel({
                       onCommit={(fps) => updateComfyUi({ fps })}
                     />
                   )}
-                  <label className="block">
+                  <div className="block">
                     <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                       {localizeUi("ui.connections.videogenerationdefaultspanel.aspectRatio")}
                     </span>
-                    <select
+                    <Select
+                      label={localizeUi("ui.connections.videogenerationdefaultspanel.aspectRatio")}
                       value={
                         service === "xai"
                           ? value.xai.aspectRatio
@@ -5057,8 +5203,8 @@ function VideoGenerationDefaultsPanel({
                                   ? value.comfyui.aspectRatio
                                   : value.openrouter.aspectRatio
                       }
-                      onChange={(event) => {
-                        const aspectRatio = event.target.value === "9:16" ? "9:16" : "16:9";
+                      onChange={(next) => {
+                        const aspectRatio = next === "9:16" ? "9:16" : "16:9";
                         if (service === "xai") updateXai({ aspectRatio });
                         else if (service === "google_veo") updateGoogleVeo({ aspectRatio });
                         else if (service === "atlas") updateAtlas({ aspectRatio });
@@ -5067,16 +5213,18 @@ function VideoGenerationDefaultsPanel({
                         else updateOpenRouter({ aspectRatio });
                       }}
                       className="mari-chrome-field mt-1 h-11 w-full px-3 text-xs md:h-9"
-                    >
-                      <option value="16:9">16:9</option>
-                      <option value="9:16">9:16</option>
-                    </select>
-                  </label>
-                  <label className="block">
+                      options={[
+                        { value: "16:9", label: "16:9" },
+                        { value: "9:16", label: "9:16" },
+                      ]}
+                    />
+                  </div>
+                  <div className="block">
                     <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                       {localizeUi("ui.connections.videogenerationdefaultspanel.resolution")}
                     </span>
-                    <select
+                    <Select
+                      label={localizeUi("ui.connections.videogenerationdefaultspanel.resolution")}
                       value={
                         service === "xai"
                           ? value.xai.resolution
@@ -5090,8 +5238,8 @@ function VideoGenerationDefaultsPanel({
                                   ? value.comfyui.resolution
                                   : value.openrouter.resolution
                       }
-                      onChange={(event) => {
-                        const resolution = event.target.value as VideoResolution;
+                      onChange={(next) => {
+                        const resolution = next as VideoResolution;
                         if (service === "xai") updateXai({ resolution });
                         else if (service === "google_veo") updateGoogleVeo({ resolution });
                         else if (service === "atlas") updateAtlas({ resolution });
@@ -5100,20 +5248,15 @@ function VideoGenerationDefaultsPanel({
                         else updateOpenRouter({ resolution });
                       }}
                       className="mari-chrome-field mt-1 h-11 w-full px-3 text-xs md:h-9"
-                    >
-                      {VIDEO_RESOLUTION_OPTIONS.filter(
+                      options={VIDEO_RESOLUTION_OPTIONS.filter(
                         (option) =>
                           (service !== "google_veo" || option.value !== "480p") &&
                           (service !== "comfyui" || option.value !== "1080p") &&
                           (option.value !== "768p" || !!openRouterLimits?.resolutions.includes("768p")) &&
                           (!openRouterLimits || openRouterLimits.resolutions.includes(option.value)),
-                      ).map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      )}
+                    />
+                  </div>
                 </div>
                 {service === "atlas" && (
                   <AtlasCloudModelOptions
@@ -5170,21 +5313,21 @@ function VideoGenerationDefaultsPanel({
                   max={60}
                   onCommit={(durationSeconds) => updateGeminiOmni({ durationSeconds })}
                 />
-                <label className="block">
+                <div className="block">
                   <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                     {localizeUi("ui.connections.videogenerationdefaultspanel.aspectRatio")}
                   </span>
-                  <select
+                  <Select
+                    label={localizeUi("ui.connections.videogenerationdefaultspanel.aspectRatio")}
                     value={value.geminiOmni.aspectRatio}
-                    onChange={(event) =>
-                      updateGeminiOmni({ aspectRatio: event.target.value === "9:16" ? "9:16" : "16:9" })
-                    }
+                    onChange={(next) => updateGeminiOmni({ aspectRatio: next === "9:16" ? "9:16" : "16:9" })}
                     className="mari-chrome-field mt-1 h-11 w-full px-3 text-xs md:h-9"
-                  >
-                    <option value="16:9">16:9</option>
-                    <option value="9:16">9:16</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: "16:9", label: "16:9" },
+                      { value: "9:16", label: "9:16" },
+                    ]}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -5303,25 +5446,36 @@ function NumberSetting({
   min,
   max,
   integer = true,
+  placeholder,
+  onClear,
   onCommit,
 }: {
   label: string;
-  value: number;
+  /** Null shows the field empty, with `placeholder`. */
+  value: number | null;
   min: number;
   max: number;
   integer?: boolean;
+  placeholder?: string;
+  /** Given, an emptied field is committed as unset rather than reset. */
+  onClear?: () => void;
   onCommit: (value: number) => void;
 }) {
-  const [draft, setDraft] = useState(String(value));
+  const shown = value === null ? "" : String(value);
+  const [draft, setDraft] = useState(shown);
 
   useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
+    setDraft(shown);
+  }, [shown]);
 
   const commit = () => {
+    if (onClear && !draft.trim()) {
+      onClear();
+      return;
+    }
     const parsed = Number(draft);
     if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
+      setDraft(shown);
       return;
     }
     const clamped = Math.min(max, Math.max(min, integer ? Math.trunc(parsed) : parsed));
@@ -5338,6 +5492,7 @@ function NumberSetting({
         min={min}
         max={max}
         step={integer ? 1 : 0.05}
+        placeholder={placeholder}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -5429,6 +5584,11 @@ function parseDefaultParametersRoot(raw: unknown): Record<string, unknown> {
 }
 
 // Captioning is stored in the default parameters, so a captioning choice is saved even with the defaults switch off.
+/** A decision Model's saved settings: only its Custom Request Headers, or nothing. */
+function decisionDefaultsToSave(headers: Record<string, string> | undefined): Record<string, unknown> | null {
+  return headers && Object.keys(headers).length > 0 ? { customHeaders: headers } : null;
+}
+
 function languageDefaultsToSave(
   enabled: boolean,
   params: Parameters<typeof buildLanguageDefaultParameters>[0],

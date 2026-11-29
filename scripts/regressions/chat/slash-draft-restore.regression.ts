@@ -83,6 +83,18 @@ for (const commandLine of ["/impersonate she opens the door", "/guided the storm
 const impersonated = await run("/impersonate she opens the door", { kind: "returns", value: true });
 assert.equal(impersonated.generated[0]?.impersonate, true);
 assert.equal(impersonated.generated[0]?.userMessage, "she opens the door");
+assert.equal(impersonated.generated[0]?.impersonatePublicFaces, undefined, "Send Public Faces is off by default");
+
+// #9427: with Send Public Faces on, /impersonate asks for Public Faces. The store persists, which needs storage.
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+});
+const { useUIStore } = await import("../../../packages/client/src/stores/ui.store.js");
+useUIStore.setState({ impersonatePublicFaces: true });
+const faced = await run("/impersonate go", { kind: "returns", value: true });
+assert.equal(faced.generated[0]?.impersonatePublicFaces, true, "/impersonate sends the switch");
+useUIStore.setState({ impersonatePublicFaces: false });
 
 // While the command runs, the box is empty: storing that empty box keeps the held text, and reopening the chat does
 // not put the held text back in the box.
@@ -107,5 +119,39 @@ drafts.hold(CHAT, "   ");
 assert.equal(stored.has(CHAT), false);
 drafts.storeEmpty(CHAT);
 assert.equal(stored.has(CHAT), false);
+
+// /impersonate_draft that the chat refuses to start (busy) hands the typed direction back; a started one does not.
+for (const startsDraft of [false, true]) {
+  stored.clear();
+  const commandLine = "/impersonate_draft she knocks";
+  const match = matchSlashCommand(commandLine, { mode: "roleplay" });
+  assert.ok(match);
+  let restored = 0;
+  await runHeldSlashCommand({
+    drafts,
+    chatId: CHAT,
+    text: commandLine,
+    ctx: {
+      chatId: CHAT,
+      mode: "roleplay",
+      characterNames: [],
+      invalidate: () => {},
+      createMessage: () => assert.fail("a draft posts nothing"),
+      prepareUserMessage: async (text) => text,
+      generate: async () => assert.fail("a draft does not run a normal generation"),
+      impersonateDraft: () => startsDraft,
+    },
+    execute: (trackedCtx) => match.command.execute(match.args, trackedCtx),
+    restore: () => {
+      restored += 1;
+    },
+  });
+  assert.equal(
+    restored,
+    startsDraft ? 0 : 1,
+    startsDraft ? "a started draft keeps nothing back" : "a refused draft hands the text back",
+  );
+  assert.equal(stored.has(CHAT), !startsDraft);
+}
 
 console.info("Slash-command drafts survive a failed run.");

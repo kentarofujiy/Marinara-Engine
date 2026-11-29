@@ -3,7 +3,11 @@ import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils";
 import { decisionCannotRun, useDecisionSidecar } from "../../../hooks/use-decision-sidecar";
 import { useUIStore } from "../../../stores/ui.store";
-import { ListSearch, ListStatus } from "../../connections/ListFrame";
+import { ListStatus } from "../../connections/ListFrame";
+import { SearchInput } from "../../ui/SearchInput";
+import { ProviderIcon } from "../../connections/ProviderIcon";
+import { recommendedBuiltinTtsModel } from "@marinara-engine/shared";
+import { useBuiltinTts } from "../../../hooks/use-builtin-tts";
 import {
   DECISION_BUILTIN,
   isDevice,
@@ -16,6 +20,7 @@ import {
   ServiceTile,
   mediaBackendOf,
   MUTED_BADGE_CLASS,
+  NATIVE_DECISION_SOURCE,
   type ChipKind,
   type ServiceId,
 } from "./shared";
@@ -24,18 +29,27 @@ import {
 const GOOD_NEWS = new Set<ServiceId>([
   "local_model",
   "openrouter",
+  "aihorde",
+  "beavernet",
   "openai_chatgpt",
   "claude_subscription",
   "grok_subscription",
 ]);
 
-/** The model types a tile offers, in chip and filter order (Text = chat). */
-const TYPES = ["text", "image", "video", "voice"] as const;
+/**
+ * The model types a tile offers, in chip and filter order (Text = chat). Decision lists services with decision
+ * models of their own (NanoGPT) and decision servers, not every chat service whose models could answer one.
+ */
+const TYPES = ["text", "image", "video", "voice", "decision"] as const;
 type ModelType = (typeof TYPES)[number];
 export const typesOf = (key: ServiceId): ModelType[] => {
   const kinds = kindsOf(key);
   return TYPES.filter((type) =>
-    type === "text" ? kinds.includes("chat") || key === "local_model" : kinds.includes(type as never),
+    type === "text"
+      ? kinds.includes("chat") || key === "local_model"
+      : type === "decision"
+        ? !!NATIVE_DECISION_SOURCE[key] || mediaBackendOf(key)?.job === "decision"
+        : kinds.includes(type as never),
   );
 };
 
@@ -61,7 +75,8 @@ export function ServiceListStep({
   serviceName,
   kind,
 }: ServiceListStepProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const builtinTts = useBuiltinTts(true);
   const [type, setType] = useState<ModelType | "all">(
     kind === "chat" ? "text" : kind === "decision" || !kind ? "all" : kind,
   );
@@ -71,7 +86,7 @@ export function ServiceListStep({
   const tagOf = (key: ServiceId) => {
     const media = mediaBackendOf(key);
     if (key === "local_model") return t("connections.add.tag.offline");
-    if (key === "openrouter") return t("connections.add.tag.free");
+    if (key === "openrouter" || key === "aihorde" || key === "beavernet") return t("connections.add.tag.free");
     if (key === "openai_chatgpt" || key === "claude_subscription" || key === "grok_subscription")
       return t("connections.add.tag.signIn");
     if (media && SELF_HOSTED.has(media.source)) return t("connections.add.tag.selfHosted");
@@ -90,6 +105,21 @@ export function ServiceListStep({
   // The Decision job can also run on this machine; the tile opens the built-in model's page, where it installs.
   const decision = useDecisionSidecar(kind === "decision");
   const builtInName = t("connections.add.device.local_model");
+  // The built-in voice model runs inside Marinara: free, offline, nothing to host. Its tag names the model that
+  // suits the Engine's language (Supertonic 3 for Korean, Japanese, German, Polish and Russian).
+  const ttsName = t("connections.builtinTts.name");
+  if (builtinTts.data?.supported && matches(`${ttsName} kokoro supertonic voice tts speech offline`)) {
+    const model = recommendedBuiltinTtsModel(i18n.language);
+    tiles.push({
+      id: "device:builtin-tts",
+      name: ttsName,
+      tag: builtinTts.data.models.find((entry) => entry.id === model)?.label ?? null,
+      good: true,
+      icon: <ProviderIcon provider="builtin-tts" size="add" />,
+      open: () => useUIStore.getState().openModal("device-detail", { item: "builtin-tts" }),
+      types: ["voice"],
+    });
+  }
   if (kind === "decision" && decision.data && !decisionCannotRun(decision.data) && matches(builtInName)) {
     tiles.push({
       id: DECISION_BUILTIN,
@@ -98,7 +128,7 @@ export function ServiceListStep({
       good: true,
       icon: <ServiceTile service="local_model" />,
       open: () => useUIStore.getState().openModal("device-detail", { item: "local-model" }),
-      types: ["text"],
+      types: ["text", "decision"],
     });
   }
   for (const group of SERVICE_GROUPS) {
@@ -136,7 +166,7 @@ export function ServiceListStep({
   return (
     <div className="h-full min-h-0 overflow-y-auto overscroll-contain">
       <div className="flex flex-col gap-3 px-3 py-4">
-        <ListSearch
+        <SearchInput
           value={query}
           onChange={setQuery}
           label={t("connections.add.searchProviders")}

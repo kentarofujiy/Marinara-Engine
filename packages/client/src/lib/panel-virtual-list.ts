@@ -1,4 +1,4 @@
-import type { VirtualItem } from "@tanstack/react-virtual";
+import { observeElementOffset, type VirtualItem } from "@tanstack/react-virtual";
 
 /** Last-row distance (in rows) from the end at which a paged panel asks for its next page. */
 export const NEAR_END_ROWS = 2;
@@ -23,7 +23,8 @@ export function shouldFetchNextPage(input: NearEndInput): boolean {
 /** Keeps one row (a dragged card) in the rendered range so its drag handlers outlive scrolling it away. */
 export function withPinnedIndex(indexes: number[], pinnedIndex: number | undefined): number[] {
   if (pinnedIndex === undefined || pinnedIndex < 0 || indexes.includes(pinnedIndex)) return indexes;
-  return [pinnedIndex, ...indexes];
+  // Sorted, so DOM order stays list order for readers of the rendered rows (drag order, Alt+Arrow reorder).
+  return [...indexes, pinnedIndex].sort((a, b) => a - b);
 }
 
 // Measured row heights per list, so a remounted panel lands on the same row instead of re-estimating.
@@ -36,6 +37,18 @@ export function loadMeasurementSnapshot(listKey: string): VirtualItem[] {
 export function saveMeasurementSnapshot(listKey: string, items: VirtualItem[]): void {
   measurementSnapshots.set(listKey, items);
 }
+
+/**
+ * The virtualizer's offset observer, reporting first where the container already is. TanStack's own reads the
+ * container only on its next scroll event, and a virtualizer scrolls its container to the offset it knows (0) as it
+ * attaches, so a list mounted in an already scrolled container pulled it back to the top: on a phone, a character's
+ * whole page, when the sprite grid remounts on switching to Full-body.
+ */
+export const observeCurrentOffset: typeof observeElementOffset = (instance, cb) => {
+  const element = instance.scrollElement;
+  if (element) cb(element.scrollTop, false);
+  return observeElementOffset(instance, cb);
+};
 
 /** Nearest scrollable ancestor (the panel's scroll container), or null when the page itself scrolls. */
 export function findScrollParent(node: Element): HTMLElement | null {

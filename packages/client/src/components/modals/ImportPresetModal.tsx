@@ -5,11 +5,13 @@ import { useState, useRef } from "react";
 import { createDecisionImportTracker } from "../../lib/decision-import-notice";
 import { Modal } from "../ui/Modal";
 import { SHEET_BUTTON_SECONDARY } from "../ui/neutral-surface-styles";
-import { Download, FileJson, CheckCircle, XCircle, Loader2 } from "lucide-react";
+import { Download, FileJson, CheckCircle, XCircle } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api-client";
 import { getFolderImportEntries, getFolderManifestConfig } from "@marinara-engine/shared";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
+import { describePresetImport, type STPresetLeftOut, type STPresetWorldInfo } from "../../lib/st-import-report";
 
 interface Props {
   open: boolean;
@@ -20,7 +22,9 @@ export function ImportPresetModal({ open, onClose }: Props) {
   const { t: localizeUi } = useUiTranslation();
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
-  const [results, setResults] = useState<Array<{ filename: string; success: boolean; message: string }>>([]);
+  const [results, setResults] = useState<
+    Array<{ filename: string; success: boolean; message: string; details?: string[] }>
+  >([]);
   const [dragOver, setDragOver] = useState(false);
   const qc = useQueryClient();
 
@@ -69,7 +73,13 @@ export function ImportPresetModal({ open, onClose }: Props) {
           continue;
         }
 
-        const data = await api.post<{ success: boolean; error?: string }>("/import/st-preset", {
+        const data = await api.post<{
+          success: boolean;
+          error?: string;
+          parametersImported?: string[];
+          parametersLeftOut?: STPresetLeftOut[];
+          worldInfo?: STPresetWorldInfo;
+        }>("/import/st-preset", {
           ...json,
           __filename: file.name.replace(/\.json$/i, ""),
           timestampOverrides: {
@@ -82,6 +92,8 @@ export function ImportPresetModal({ open, onClose }: Props) {
           filename: file.name,
           success: data.success,
           message: data.success ? "Imported preset" : (data.error ?? "Import failed"),
+          // Which SillyTavern settings came along, and which stay on the connection or have no field here.
+          ...(data.success ? { details: describePresetImport(data, localizeUi) } : {}),
         });
       } catch (error) {
         nextResults.push({
@@ -171,7 +183,7 @@ export function ImportPresetModal({ open, onClose }: Props) {
 
         {status === "loading" && (
           <div className="flex items-center gap-2 rounded-lg bg-[var(--secondary)] p-3 text-xs">
-            <Loader2 size="0.875rem" className="animate-spin text-[var(--primary)]" />{" "}
+            <Spinner size="sm" className="text-[var(--primary)]" />{" "}
             {localizeUi("ui.modals.importconnectionmodal.importing")}
           </div>
         )}
@@ -203,6 +215,11 @@ export function ImportPresetModal({ open, onClose }: Props) {
                   <div className="min-w-0">
                     <div className="truncate font-medium">{result.filename}</div>
                     <div className="text-[var(--muted-foreground)]">{result.message}</div>
+                    {result.details?.map((line) => (
+                      <div key={line} className="text-[var(--muted-foreground)]">
+                        {line}
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}

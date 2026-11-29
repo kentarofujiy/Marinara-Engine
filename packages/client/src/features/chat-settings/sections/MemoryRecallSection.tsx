@@ -10,7 +10,6 @@ import { AdvancedMemoryInspector } from "../../../components/chat/AdvancedMemory
 import { ChatSettingsSection } from "../ChatSettingsSection";
 
 interface MemoryRecallSectionProps {
-  order: number;
   chat: Chat;
   metadata: Record<string, any>;
   chatMode: ChatMode;
@@ -30,7 +29,6 @@ interface MemoryRecallSectionProps {
 }
 
 export function MemoryRecallSection({
-  order,
   chat,
   metadata,
   chatMode,
@@ -70,6 +68,22 @@ export function MemoryRecallSection({
           )}
           labelClassName="text-[0.6875rem] font-medium"
         />
+        {effectiveValue && (
+          <SettingsSwitch
+            label={localizeUi("chat.memoryRecall.wholeChat.label")}
+            description={localizeUi("chat.memoryRecall.wholeChat.description")}
+            checked={metadata.enableMemoryRecallWholeChat === true}
+            onChange={(enableMemoryRecallWholeChat) => updateMeta.mutate({ id: chat.id, enableMemoryRecallWholeChat })}
+            labelPosition="start"
+            className={cn(
+              "justify-between rounded-md px-3 py-2.5 text-left",
+              metadata.enableMemoryRecallWholeChat === true
+                ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+            )}
+            labelClassName="text-[0.6875rem] font-medium"
+          />
+        )}
         {advancedMemoryAvailable && (
           <AdvancedMemorySettings
             chatId={chat.id}
@@ -122,7 +136,6 @@ export function MemoryRecallSection({
       id={`${chatMode}-memory-recall`}
       // Only Roleplay and Game open on the memory-recall link; Conversation never did.
       forceOpen={isConversation ? undefined : initialSection === "memory-recall"}
-      style={{ order }}
       label={localizeUi("ui.chat.chatsettingsdrawer.memoryRecall")}
       icon={<Brain size="0.875rem" />}
       help={localizeUi(

@@ -6,11 +6,9 @@ import {
   GitFork,
   Home,
   Info,
-  Loader2,
   MoreHorizontal,
   PackageCheck,
   RefreshCw,
-  Search,
   Sparkles,
   Trash2,
   TriangleAlert,
@@ -65,6 +63,8 @@ import type { AgentUpdateResult } from "./AgentUpdateDialog";
 import { AgentPage } from "./organizer/AgentPage";
 import { SurfaceBackButton } from "../ui/SurfaceBackButton";
 import { SurfaceCloseButton } from "../ui/SurfaceCloseButton";
+import { Spinner } from "../ui/Spinner";
+import { SearchInput } from "../ui/SearchInput";
 
 type BulkActionProgress = {
   action: "install" | "uninstall";
@@ -558,29 +558,21 @@ export function AgentCatalogView() {
     : undefined;
 
   const searchField = (
-    <div className="relative">
-      <Search
-        size="0.9rem"
-        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)]"
-        aria-hidden="true"
-      />
-      <input
-        type="search"
-        className="mari-chrome-field h-10 w-full pl-9 pr-3 text-sm"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder={localizeUi("ui.agents.agentcatalogview.searchAgents")}
-        aria-label={localizeUi("ui.agents.agentcatalogview.searchDownloadableAgents")}
-      />
-    </div>
+    <SearchInput
+      value={query}
+      onChange={setQuery}
+      resultCount={catalog.isLoading || catalog.isError ? undefined : results?.length}
+      slashShortcut
+      label={localizeUi("ui.agents.agentcatalogview.searchDownloadableAgents")}
+      placeholder={localizeUi("ui.agents.agentcatalogview.searchAgents")}
+    />
   );
 
   let content;
   if (catalog.isLoading) {
     content = (
       <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-[var(--muted-foreground)]">
-        <Loader2 className="animate-spin" size="1rem" />{" "}
-        {localizeUi("ui.agents.agentcatalogview.loadingTheOfficialCatalog")}
+        <Spinner size="md" /> {localizeUi("ui.agents.agentcatalogview.loadingTheOfficialCatalog")}
       </div>
     );
   } else if (catalog.isError) {
@@ -695,7 +687,7 @@ export function AgentCatalogView() {
             onClick={(event) => openMenu(null, event)}
           >
             {bulkActionPending ? (
-              <Loader2 size="0.95rem" className="animate-spin" aria-hidden="true" />
+              <Spinner size="md" aria-hidden="true" />
             ) : (
               <MoreHorizontal size="0.95rem" aria-hidden="true" />
             )}

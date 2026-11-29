@@ -17,7 +17,6 @@ import { ChatSettingsSection } from "../ChatSettingsSection";
 
 interface GroupChatSectionProps {
   sectionId: string;
-  order: number;
   /** Rendered either way so the scenario draft lives as long as the drawer does; hidden when false. */
   visible: boolean;
   chat: Chat;
@@ -32,7 +31,6 @@ interface GroupChatSectionProps {
 
 export function GroupChatSection({
   sectionId,
-  order,
   visible,
   chat,
   metadata,
@@ -66,7 +64,6 @@ export function GroupChatSection({
   return (
     <ChatSettingsSection
       id={sectionId}
-      style={{ order }}
       label={localizeUi("ui.chat.chatsettingsdrawer.groupChat")}
       icon={<MessagesSquare size="0.875rem" />}
       help={
@@ -282,6 +279,26 @@ export function GroupChatSection({
               className={cn(
                 "justify-between rounded-md px-3 py-2.5 text-left",
                 metadata.groupSpeakerNamesInHistory === true
+                  ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                  : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+              )}
+              labelClassName="text-[0.6875rem] font-medium"
+            />
+          )}
+          {!isConversation && (
+            <SettingsSwitch
+              label={localizeUi("ui.chat.chatsettingsdrawer.othersPublicFaces")}
+              description={
+                metadata.groupPublicFacesEnabled === true
+                  ? localizeUi("ui.chat.chatsettingsdrawer.othersPublicFacesOn")
+                  : localizeUi("ui.chat.chatsettingsdrawer.othersPublicFacesOff")
+              }
+              checked={metadata.groupPublicFacesEnabled === true}
+              onChange={(checked) => updateMeta.mutate({ id: chat.id, groupPublicFacesEnabled: checked })}
+              labelPosition="start"
+              className={cn(
+                "justify-between rounded-md px-3 py-2.5 text-left",
+                metadata.groupPublicFacesEnabled === true
                   ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
                   : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
               )}

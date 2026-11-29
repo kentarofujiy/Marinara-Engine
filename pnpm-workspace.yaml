@@ -36,6 +36,9 @@ audit:
     - GHSA-mrhx-c7xc-m3w5
     # deepmerge 4.3.1 only; retire when an upstream fixed release replaces it.
     - GHSA-gcqx-w48m-w2h4
+    # picomatch 4.0.7, with no fixed release yet. Only build and lint tools load it, on the repository's own
+    # patterns. The glob-minimatch-security-overrides regression fails if that changes; retire it with a fix.
+    - GHSA-fc5q-39xc-vjpf
 
 # Native/build dependencies permitted to run install scripts. Explicitly deny the
 # known no-op so noninteractive installs never need to edit this tracked policy.
@@ -56,7 +59,7 @@ virtualStoreDirMaxLength: 80
 overrides:
   "@babel/core": "7.29.7"
   "@babel/plugin-transform-modules-systemjs": "7.29.8"
-  "@earendil-works/pi-coding-agent>undici@>=8 <8.12.2": "8.12.4"
+  "@earendil-works/pi-coding-agent>undici@>=8 <8.12.4": "8.12.4"
   "@fastify/busboy@<3.2.3": "3.2.3"
   "@hono/node-server": "2.1.6"
   "@modelcontextprotocol/sdk": "1.32.2"

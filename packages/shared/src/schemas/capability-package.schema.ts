@@ -1613,7 +1613,45 @@ const capabilityPackageManifestBaseSchema = z
 //        push of the last roll (`resolution.push`, asked for with `push="true"`): the Year Zero Engine's base,
 //        skill and gear dice. Not a soft seam: an Engine that cannot read them refuses the whole ruleset
 //        file. No permission.
-export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 826 } as const);
+// 1.827: a turn game's conversation command gets a per-chat Commands toggle and a character prompt line. An
+//        Engine this new lists every registered command whose type names a registered turn-game engine, so a
+//        game needs no change for either. `registerConversationCommand` also takes `toggle: { label?,
+//        description? }` for the toggle's copy and `startConfig(context)` for the game a character's tag starts
+//        (its config, fewer of the proposed characters, or null to not start it), and a turn-game engine may set
+//        `silentBotMoves: true`. Soft seam: an older Engine ignores all three, so a package passes them without
+//        raising its declared capabilityApi. No permission.
+// 1.828: how a live pool or plain track is drawn (`display: "bar"` or `"dots"`): a fill bar or a row of
+//        dots beside its number on the sheet. Not a soft seam: an Engine that cannot read it refuses the
+//        whole ruleset file. No permission.
+// 1.829: a practice meter on skills (`sheet.progress`, `op="practice"`): 0 to 99 toward the next rank, started
+//        over when the rank changes. Not a soft seam: an Engine that cannot read it refuses the whole ruleset
+//        file. No permission.
+// 1.830: the host's `components` gain the shared Switch, Checkbox and Spinner, and showConfirmDialog.
+// Not a soft seam: an older Engine leaves them undefined, so a package that uses one declares it. No permission.
+// 1.831: the host's `components` gain the shared Select (the app's dropdown: a popover on desktop, a sheet on
+//        phones). Not a soft seam, as 1.830. No permission.
+// 1.832: the host's `components` gain the shared Tabs (`pill` and `underline`) and SearchInput.
+//        Not a soft seam: an older Engine leaves it undefined, so a package that uses it
+//        declares it. No permission.
+// 1.833: `persistence.listGameStates(chatId)` reads the committed World State snapshot of each message's active
+//        swipe, in message order (`getGameState` still returns only the newest). Read-only, behind `chat-read`.
+//        Soft seam: an older Engine leaves it undefined, so a package feature-detects it and declares 1.833
+//        only when it cannot work without it.
+// 1.834: `runtime.sprites` lists a character's or persona's saved sprites, applies the artwork rule (selected
+//        sprite, a saved sprite that already shows the request, saved sprites as references, nothing) and reads
+//        one sprite's bytes. Read-only. Soft seam: an older Engine leaves it undefined, so a package
+//        feature-detects it and declares 1.834 only when it cannot work without it. No permission.
+// 1.835: `services.tts.ttsService.prepareAudio(text, options)` makes a line's clip into the shared audio cache
+//        without playing it, so a later speak or speakSequence with the same text, cacheKey, voice, speaker, tone
+//        and audioConnectionId starts at once. Soft seam: an older Engine leaves it undefined, so a package
+//        feature-detects it and declares 1.835 only when it cannot work without it. No permission.
+// 1.836: the host's `components` gain the shared Popover: a layer anchored to an element that flips, stays inside
+//        the window, and closes on Escape, an outside press and back, topmost layer first. Not a soft seam, as
+//        1.830. No permission.
+// 1.837: how a ruleset sheet shows a skill's or save's rank (`sheet.rankDisplay`: its check value, its tier's
+//        name, dots, Roman numerals or its number). Not a soft seam: an Engine that cannot read it refuses the
+//        whole ruleset file. No permission.
+export const supportedCapabilityApi = Object.freeze({ major: 1, minor: 837 } as const);
 
 const capabilityApiVersionSchema = z
   .object({

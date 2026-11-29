@@ -25,6 +25,9 @@ import {
   PROFESSOR_MARI_ID,
   parseCardTagSearchTerms,
   matchesAllCardSearchTags,
+  compareTokenEstimates,
+  estimatePersonaTokens,
+  isTokenSort,
   normalizeNameAliases,
   applyCharacterCardFieldAlternatives,
   applyPersonaCardFieldAlternatives,
@@ -42,6 +45,7 @@ import { toPaginatedList } from "../../utils/list-pagination.js";
 import { withAvatarFileLifecycleLock } from "../image/avatar-file-lifecycle.js";
 import { logger } from "../../lib/logger.js";
 import { takeRateLimitedSlot } from "../../lib/log-rate-limit.js";
+import { isRecord } from "../../utils/large-json.js";
 
 function resolveTimestamps(overrides?: TimestampOverrides | null) {
   const normalized = normalizeTimestampOverrides(overrides);
@@ -125,10 +129,6 @@ function personaSnapshotChanged(current: PersonaCardSnapshot, next: PersonaCardS
   return JSON.stringify(current) !== JSON.stringify(next);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 function mergeNestedRecord(current: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const merged = { ...current };
   for (const [key, value] of Object.entries(patch)) {
@@ -195,6 +195,7 @@ export type PersonaStorageWriteFields = Pick<
   | "scenario"
   | "backstory"
   | "appearance"
+  | "publicFace"
   | "imageAppearanceEnabled"
   | "imageAppearance"
   | "characterSheetImageId"
@@ -305,8 +306,14 @@ function personaMatchesSearch(row: PersonaStorageRow, search: string | undefined
   return matchesAllCardSearchTags(tags, parseCardTagSearchTerms(search ?? ""));
 }
 
-function comparePersonaRows(sort: string | undefined) {
+function comparePersonaRows(sort: string | undefined, tokenEstimates?: ReadonlyMap<string, number>) {
   const byId = (a: PersonaStorageRow, b: PersonaStorageRow) => a.id.localeCompare(b.id);
+  if (isTokenSort(sort)) {
+    return (a: PersonaStorageRow, b: PersonaStorageRow) =>
+      compareTokenEstimates(sort, tokenEstimates?.get(a.id), tokenEstimates?.get(b.id)) ||
+      a.name.localeCompare(b.name) ||
+      byId(a, b);
+  }
   switch (sort) {
     case "name-desc":
       return (a: PersonaStorageRow, b: PersonaStorageRow) => b.name.localeCompare(a.name) || byId(a, b);
@@ -380,6 +387,7 @@ function buildPersonaSnapshot(persona: PersonaStorageRow): PersonaCardSnapshot {
     scenario: persona.scenario ?? "",
     backstory: persona.backstory ?? "",
     appearance: persona.appearance ?? "",
+    publicFace: persona.publicFace ?? "",
     imageAppearanceEnabled: persona.imageAppearanceEnabled ?? "false",
     imageAppearance: persona.imageAppearance ?? "",
     characterSheetImageId: persona.characterSheetImageId ?? "",
@@ -427,6 +435,7 @@ function normalizePersonaSnapshot(data: PersonaCardSnapshot): PersonaCardSnapsho
     scenario: data.scenario ?? "",
     backstory: data.backstory ?? "",
     appearance: data.appearance ?? "",
+    publicFace: data.publicFace ?? "",
     imageAppearanceEnabled: data.imageAppearanceEnabled ?? "false",
     imageAppearance: data.imageAppearance ?? "",
     characterSheetImageId: data.characterSheetImageId ?? "",
@@ -1084,9 +1093,12 @@ export function createCharactersStorage(db: DB) {
 
     async listPersonasPage(options: PersonaListPageOptions) {
       // `name` and the other searched fields live inside `data`, so search and sort run on the flat view.
-      const rows = (await selectPersonaRows(db))
-        .filter((row) => personaMatchesSearch(row, options.search))
-        .sort(comparePersonaRows(options.sort));
+      const matching = (await selectPersonaRows(db)).filter((row) => personaMatchesSearch(row, options.search));
+      // Estimate each row once, not on every comparison.
+      const tokenEstimates = isTokenSort(options.sort)
+        ? new Map(matching.map((row) => [row.id, estimatePersonaTokens(row)]))
+        : undefined;
+      const rows = matching.sort(comparePersonaRows(options.sort, tokenEstimates));
       return toPaginatedList(
         rows.slice(options.offset, options.offset + options.limit + 1),
         options.limit,
@@ -1189,6 +1201,7 @@ export function createCharactersStorage(db: DB) {
         scenario: extra?.scenario ?? "",
         backstory: extra?.backstory ?? "",
         appearance: extra?.appearance ?? "",
+        publicFace: extra?.publicFace ?? "",
         imageAppearanceEnabled: extra?.imageAppearanceEnabled ?? "false",
         imageAppearance: extra?.imageAppearance ?? "",
         avatarPath: avatarPath ?? null,
@@ -1258,6 +1271,7 @@ export function createCharactersStorage(db: DB) {
           scenario: source.scenario ?? "",
           backstory: source.backstory ?? "",
           appearance: source.appearance ?? "",
+          publicFace: source.publicFace ?? "",
           imageAppearanceEnabled: source.imageAppearanceEnabled ?? "false",
           imageAppearance: source.imageAppearance ?? "",
           avatarPath: source.avatarPath,
@@ -1317,6 +1331,7 @@ export function createCharactersStorage(db: DB) {
       if (updates.scenario !== undefined) sets.scenario = updates.scenario;
       if (updates.backstory !== undefined) sets.backstory = updates.backstory;
       if (updates.appearance !== undefined) sets.appearance = updates.appearance;
+      if (updates.publicFace !== undefined) sets.publicFace = updates.publicFace;
       if (updates.imageAppearanceEnabled !== undefined) sets.imageAppearanceEnabled = updates.imageAppearanceEnabled;
       if (updates.imageAppearance !== undefined) sets.imageAppearance = updates.imageAppearance;
       if (updates.avatarPath !== undefined) sets.avatarPath = updates.avatarPath;
@@ -1355,6 +1370,7 @@ export function createCharactersStorage(db: DB) {
           ...(updates.scenario !== undefined && { scenario: updates.scenario }),
           ...(updates.backstory !== undefined && { backstory: updates.backstory }),
           ...(updates.appearance !== undefined && { appearance: updates.appearance }),
+          ...(updates.publicFace !== undefined && { publicFace: updates.publicFace }),
           ...(updates.imageAppearanceEnabled !== undefined && {
             imageAppearanceEnabled: updates.imageAppearanceEnabled,
           }),
@@ -1454,6 +1470,7 @@ export function createCharactersStorage(db: DB) {
           scenario: data.scenario,
           backstory: data.backstory,
           appearance: data.appearance,
+          publicFace: data.publicFace ?? "",
           imageAppearanceEnabled: data.imageAppearanceEnabled ?? "false",
           imageAppearance: data.imageAppearance ?? "",
           avatarPath: version.avatarPath ?? null,

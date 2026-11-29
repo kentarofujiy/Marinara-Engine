@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
+import { chooseOption } from "./select-field.js";
 import { chooseCharacter } from "./character-picker.js";
 import { chatSettingsDrawer, drawerToggle, openChatSettings } from "./chat-settings-tools.js";
 
@@ -83,7 +84,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(page.getByText("A quiet reference fixture.", { exact: true })).toBeVisible();
       let attachment = await open();
       await expect(attachment).toBeVisible();
-      const checkbox = () => attachment.getByRole("checkbox", { name: "Attach lorebook for the specific agent" });
+      const checkbox = () => attachment.getByRole("switch", { name: "Attach lorebook for the specific agent" });
       await expect(checkbox()).not.toBeChecked();
       await expect(attachment.locator("[data-lorebook-picker-trigger]")).toHaveCount(0);
       await attachment.getByText("Attach lorebook for the specific agent", { exact: true }).click();
@@ -142,6 +143,98 @@ for (const theme of ["dark", "light"] as const) {
       if (ids.chat) await page.request.delete(`/api/chats/${ids.chat}`);
       if (ids.book) await page.request.delete(`/api/lorebooks/${ids.book}`);
       if (ids.custom) await page.request.delete(`/api/agents/${ids.custom}`);
+    }
+  });
+}
+
+for (const resultType of ["lorebook_update", "context_injection"] as const) {
+  test(`existing ${resultType} writers keep their order rule until it is changed`, async ({
+    page,
+    request,
+  }, testInfo) => {
+    const bookResponse = await request.post("/api/lorebooks", { data: { name: "Order fixture" } });
+    expect(bookResponse.ok()).toBeTruthy();
+    const book = await bookResponse.json();
+    let agentId: string | undefined;
+    try {
+      const type = `custom-order-${resultType}-${testInfo.project.name}`;
+      const agentResponse = await request.post("/api/agents", {
+        data: {
+          type,
+          name: "Lorebook writer",
+          phase: "post_processing",
+          resultType,
+          promptTemplate: "Save important memories.",
+          settings: {
+            customCapabilities: { edit_lorebooks: true },
+            lorebookWriteEnabled: true,
+            writableLorebookId: book.id,
+          },
+        },
+      });
+      expect(agentResponse.ok()).toBeTruthy();
+      agentId = (await agentResponse.json()).id;
+
+      await seedUIState(
+        page,
+        { hasCompletedOnboarding: true, rightPanelOpen: false, sidebarOpen: false },
+        "if-missing",
+      );
+      await page.addInitScript(
+        (appVersion) => localStorage.setItem("marinara:whats-new:seen-version", appVersion),
+        version,
+      );
+      await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
+      const openAgent = async () => {
+        await page.evaluate(async (agentType) => {
+          const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
+          useUIStore.getState().closeAllDetails();
+          useUIStore.getState().openAgentDetail(agentType);
+        }, type);
+      };
+      const order = page.getByRole("combobox", { name: "New entry order", exact: true });
+      const legacyLabel = resultType === "lorebook_update" ? "Agent-supplied (defaults to 100)" : "Default (100)";
+      const fixed = page.getByRole("spinbutton", { name: "Fixed order", exact: true });
+      const editor = page.locator(".mari-editor-shell").filter({ has: order });
+      const saveAndVerify = async (value: number | string | undefined) => {
+        await editor.getByRole("button", { name: "Save", exact: true }).click();
+        await expect
+          .poll(async () => {
+            const saved = await (await request.get(`/api/agents/${agentId}`)).json();
+            return {
+              name: saved.name,
+              order: JSON.parse(saved.settings).newLorebookEntryOrder,
+            };
+          })
+          .toEqual({ name: "Renamed lorebook writer", order: value });
+        await page.reload();
+        await openAgent();
+      };
+
+      await page.goto("/");
+      await openAgent();
+      await expect(order).toHaveAttribute("data-value", "legacy");
+      await expect(fixed).toBeHidden();
+      await editor.getByPlaceholder("Agent name…").fill("Renamed lorebook writer");
+      await saveAndVerify(undefined);
+      await expect(order).toHaveAttribute("data-value", "legacy");
+
+      await chooseOption(page, order, "Fixed");
+      await expect(fixed).toHaveValue("100");
+      await saveAndVerify(100);
+      await expect(fixed).toHaveValue("100");
+
+      await chooseOption(page, order, "Growing");
+      await saveAndVerify("growing");
+      await expect(order).toHaveAttribute("data-value", "growing");
+      await expect(fixed).toBeHidden();
+
+      await chooseOption(page, order, legacyLabel);
+      await saveAndVerify(undefined);
+      await expect(order).toHaveAttribute("data-value", "legacy");
+    } finally {
+      if (agentId) await request.delete(`/api/agents/${agentId}`);
+      await request.delete(`/api/lorebooks/${book.id}`);
     }
   });
 }

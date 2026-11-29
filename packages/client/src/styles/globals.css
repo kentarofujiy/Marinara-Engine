@@ -676,8 +676,8 @@
 
    Classes:     .mari-window, .mari-window__header, .mari-window__title,
                 .mari-window__controls, .mari-window__control, .mari-window__body,
-                .mari-window__resize-handle, .mari-window__resize-grip (the
-                corner's resize cue, shown on hover or focus); .mari-drawer, .mari-drawer__header,
+                .mari-window__resize-handle, .mari-window__resize-grip (a
+                corner's resize cue, [data-corner]); .mari-drawer, .mari-drawer__header,
                 .mari-drawer__icon, .mari-drawer__title, .mari-drawer__count,
                 .mari-drawer__summary, .mari-drawer__help, .mari-drawer__actions,
                 .mari-drawer__popout, .mari-drawer__arrow, .mari-drawer__body;
@@ -689,7 +689,9 @@
                 .mari-window-snap-guide (the line shown while a bubble snaps)
    Attributes:  [data-window="<id>"], [data-drawer="<id>"], [data-pinned],
                 [data-locked], [data-detached], [data-presentation="window|sheet"],
-                [data-window-control="pin|lock|close"], [data-edge],
+                [data-window-control="pop-out|pin|lock|close"], [data-edge],
+                [data-popped-out="true"] on a window moved into a separate
+                browser window (it fills that window, with no frame of its own),
                 [data-minimized="true"] with [data-window] on a bubble, [data-axis="x|y"]
                 on a snap guide,
                 [data-drawer-control="pop-out"], [data-drawer-host="<id>"] and
@@ -774,6 +776,13 @@
     );
     -webkit-backdrop-filter: var(--mari-widget-shell-backdrop-filter, var(--mari-window-backdrop-filter, blur(12px)));
     backdrop-filter: var(--mari-widget-shell-backdrop-filter, var(--mari-window-backdrop-filter, blur(12px)));
+  }
+
+  /* Popped out, the window is its browser window's whole page: the browser draws the frame. */
+  .mari-window[data-popped-out="true"] {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
 
   .mari-window__header {
@@ -1010,6 +1019,17 @@
     border-bottom-right-radius: inherit;
   }
 
+  /* #9818: the app's room for Prof. Mari docked at a side; it slides like the sidebar. */
+  .mari-dock-space {
+    transition: width 200ms ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mari-dock-space {
+      transition: none;
+    }
+  }
+
   .mari-window__resize-handle {
     --mari-window-resize-hit: var(--mari-window-resize-handle-size, 0.5rem);
     --mari-window-resize-offset: calc(2px - var(--mari-window-resize-hit));
@@ -1042,6 +1062,13 @@
     height: calc(var(--mari-window-resize-hit) * 1.5);
   }
 
+  /* The bottom corners take a wider square, so their grip appears as the pointer gets close. The top ones stay
+     small: the window controls sit right next to them. */
+  .mari-window__resize-handle:is([data-edge="se"], [data-edge="sw"]) {
+    width: calc(var(--mari-window-resize-hit) * 2.5);
+    height: calc(var(--mari-window-resize-hit) * 2.5);
+  }
+
   .mari-window__resize-handle:is([data-edge="n"], [data-edge="ne"], [data-edge="nw"]) {
     top: var(--mari-window-resize-offset);
   }
@@ -1066,8 +1093,53 @@
     cursor: nwse-resize;
   }
 
-  /* The resize cue in the bottom-right corner, like Echo Chamber's: shown while the pointer or focus is
-     in the window. It belongs to the corner handle, so dragging it resizes. Locked windows have none. */
+  /* Edges: a thin accent line on the border near it, like a sidebar's resize edge, so custom cursors without
+     resize shapes still show where a window can be dragged. */
+  .mari-window__resize-handle:is([data-edge="n"], [data-edge="s"], [data-edge="e"], [data-edge="w"])::after {
+    content: "";
+    position: absolute;
+    border-radius: 1px;
+    background: var(--mari-widget-custom-border-solid, var(--mari-widget-accent, var(--marinara-chat-chrome-accent)));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+
+  .mari-window__resize-handle:is([data-edge="n"], [data-edge="s"])::after {
+    left: 0;
+    right: 0;
+    height: 2px;
+  }
+
+  .mari-window__resize-handle:is([data-edge="e"], [data-edge="w"])::after {
+    top: 0;
+    bottom: 0;
+    width: 2px;
+  }
+
+  .mari-window__resize-handle[data-edge="n"]::after {
+    bottom: 0;
+  }
+
+  .mari-window__resize-handle[data-edge="s"]::after {
+    top: 0;
+  }
+
+  .mari-window__resize-handle[data-edge="e"]::after {
+    left: 0;
+  }
+
+  .mari-window__resize-handle[data-edge="w"]::after {
+    right: 0;
+  }
+
+  .mari-window__resize-handle:hover::after {
+    opacity: 1;
+  }
+
+  /* The corner resize cue (<WindowResizeGrip>), like Echo Chamber's, just outside the corner. The bottom-right
+     one shows while the pointer or focus is in the window; each corner shows its own when the pointer gets
+     close. It belongs to the corner handle, so dragging it resizes. Locked windows have none. */
   .mari-window__resize-grip {
     position: absolute;
     right: -2px;
@@ -1092,11 +1164,35 @@
     content: "";
     width: 0.625rem;
     height: 0.625rem;
-    border-right: 2px solid currentColor;
-    border-bottom: 2px solid currentColor;
+    border: 0 solid currentColor;
+    border-right-width: 2px;
+    border-bottom-width: 2px;
   }
 
-  .mari-window:is(:hover, :focus-within) .mari-window__resize-grip {
+  .mari-window__resize-grip:is([data-corner="sw"], [data-corner="nw"]) {
+    right: auto;
+    left: -2px;
+  }
+
+  .mari-window__resize-grip:is([data-corner="ne"], [data-corner="nw"]) {
+    bottom: auto;
+    top: -2px;
+  }
+
+  .mari-window__resize-grip[data-corner="sw"]::after {
+    border-width: 0 0 2px 2px;
+  }
+
+  .mari-window__resize-grip[data-corner="ne"]::after {
+    border-width: 2px 2px 0 0;
+  }
+
+  .mari-window__resize-grip[data-corner="nw"]::after {
+    border-width: 2px 0 0 2px;
+  }
+
+  .mari-window:is(:hover, :focus-within) .mari-window__resize-grip[data-corner="se"],
+  .mari-window__resize-handle:is(:hover, :focus-visible) .mari-window__resize-grip {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1117,7 +1213,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .mari-window__resize-grip {
+    .mari-window__resize-grip,
+    .mari-window__resize-handle::after {
       transition: none;
     }
   }
@@ -1319,7 +1416,7 @@
 
 /* Row and card-heading buttons: no fill until hover or focus, so lists stay calm.
    !important on purpose: theme and accent-mode rules kept outranking this and the
-   bubbles came back each time. scripts/regressions/quiet-row-buttons.regression.ts pins it. */
+   bubbles came back each time. scripts/regressions/ui/quiet-row-buttons.regression.ts pins it. */
 .mari-chrome-control--quiet:not(:hover):not(:focus-visible):not([aria-expanded="true"]) {
   background: transparent !important;
   border-color: transparent !important;
@@ -1392,8 +1489,9 @@
 /* Accent Pulse animates --primary, and --destructive defaults to it. Delete buttons hold the
    steady accent instead, like the editor shells in 4c.
    ponytail: a theme that sets its own --destructive shows the steady accent while Accent Pulse
-   runs; a dedicated --marinara-danger-* theme hook is the upgrade path. */
-[data-marinara-accent-animation] .mari-chrome-control--danger {
+   runs; a dedicated --marinara-danger-* theme hook is the upgrade path. The server console's error lines hold it too. */
+[data-marinara-accent-animation] .mari-chrome-control--danger,
+[data-marinara-accent-animation] .mari-server-console {
   --destructive: var(--marinara-app-accent-static);
 }
 
@@ -1476,22 +1574,24 @@
   padding: 0;
 }
 
+/* The mode's new-chat button (.mari-chat-mode-action) writes in a pale tint of its colour, as the other sidebars'
+   create buttons do (--mari-panel-gradient-text). */
 .mari-chat-logo-mode--conversation {
   --mari-chat-logo-mode-color: var(--mari-logo-cyan);
   --mari-chat-logo-mode-color-deep: var(--mari-logo-cyan-deep);
-  --mari-chat-logo-mode-text: #062426;
+  --mari-chat-logo-mode-text: #f0fdfc;
 }
 
 .mari-chat-logo-mode--roleplay {
   --mari-chat-logo-mode-color: var(--mari-logo-orange);
   --mari-chat-logo-mode-color-deep: var(--mari-logo-orange-deep);
-  --mari-chat-logo-mode-text: #261006;
+  --mari-chat-logo-mode-text: #fff7ed;
 }
 
 .mari-chat-logo-mode--game {
   --mari-chat-logo-mode-color: var(--marinara-mode-game-accent);
   --mari-chat-logo-mode-color-deep: color-mix(in srgb, var(--marinara-mode-game-accent) 85%, var(--background));
-  --mari-chat-logo-mode-text: #260d19;
+  --mari-chat-logo-mode-text: #fff1f7;
 }
 
 .mari-chat-mode-action {
@@ -1610,11 +1710,12 @@
 .mari-connection-model-section-head + [data-virtual-list] > [data-index="0"] > .mari-connection-model-slot {
   border-block-start: 1px solid color-mix(in srgb, var(--foreground) 5%, transparent);
 }
-/* The empty state wears the connections tint, like .mari-suggestion-chip. A tint, no frame. */
+/* The empty state ("Where do your models come from?") wears the theme's accent tint, like the rest of the connection
+   chrome (.mari-connection-scope below); connection blue stays on the primary action. A tint, no frame. */
 .mari-connection-empty {
   border-radius: 0.875rem;
-  /* Flat: one even connection-blue tint, no gradient. */
-  background: color-mix(in srgb, var(--mari-panel-gradient-start) 7%, var(--card));
+  /* Flat: one even tint, no gradient. */
+  background: color-mix(in srgb, var(--marinara-chat-chrome-accent) 7%, var(--card));
 }
 .mari-connection-defaults-job {
   transition: background-color 150ms ease;
@@ -1684,6 +1785,13 @@
   --mari-panel-gradient-start: #f472b6;
   --mari-panel-gradient-end: #f43f5e;
   --mari-panel-gradient-text: #fff7fb;
+}
+
+/* Chats in the phone menu (TopBar overflowItems): brown, the maintainer's pick, apart from Lorebooks' amber. */
+.mari-panel-gradient--chats {
+  --mari-panel-gradient-start: #a0714f;
+  --mari-panel-gradient-end: #7c4f32;
+  --mari-panel-gradient-text: #fdf6ee;
 }
 
 .mari-panel-gradient--lorebooks {
@@ -2086,6 +2194,13 @@
   --mari-avatar-placeholder-text: #ecfdf5;
 }
 
+/* Same amber as the Lorebooks panel gradient (.mari-panel-gradient--lorebooks). */
+.mari-avatar-placeholder--lorebook {
+  --mari-avatar-placeholder-start: #f59e0b;
+  --mari-avatar-placeholder-end: #f97316;
+  --mari-avatar-placeholder-text: #fff7ed;
+}
+
 .mari-topbar-button {
   color: var(--marinara-chat-chrome-button-text);
   transition:
@@ -2117,9 +2232,7 @@
   color: var(--mari-panel-gradient-start);
 }
 
-.mari-topbar-chat-gradient-icon svg,
-.mari-topbar-chat-gradient-hover:hover svg,
-.mari-topbar-chat-gradient-hover:focus-visible svg {
+.mari-topbar-chat-gradient-icon svg {
   color: var(--mari-logo-cyan);
   stroke: url(#mari-topbar-chats-gradient);
 }
@@ -2141,6 +2254,9 @@
 
 .mari-chrome-segmented {
   display: grid;
+  /* As .mari-chrome-control: a full panel column (Characters' own scroller) must not squeeze the row and its
+     buttons below their height. */
+  flex-shrink: 0;
   min-height: 2.5rem;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--marinara-chat-chrome-button-border);
@@ -2200,7 +2316,8 @@
 }
 
 .mari-chrome-segmented__button--selected,
-.mari-chrome-segmented__button[aria-pressed="true"] {
+.mari-chrome-segmented__button[aria-pressed="true"],
+.mari-chrome-segmented__button[aria-selected="true"] {
   background: var(--marinara-chat-chrome-button-bg-active);
   color: var(--marinara-chat-chrome-button-text-active);
   box-shadow: inset 0 0 0 1px var(--marinara-chat-chrome-focus-ring);
@@ -2236,11 +2353,6 @@
 
 .mari-chrome-sort-field:hover {
   border-color: var(--marinara-chat-chrome-button-border-hover);
-}
-
-.mari-chrome-sort-field option {
-  background: var(--marinara-chat-chrome-panel-bg);
-  color: var(--marinara-chat-chrome-button-text-active);
 }
 
 .mari-chat-settings-popover select,
@@ -2537,6 +2649,30 @@
   box-shadow: 0 0 0 1px var(--marinara-chat-option-field-ring);
 }
 
+/* Shared Spinner: a comet arc (ring with a fading tail) in the current text colour. */
+.marinara-spinner {
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent,
+    color-mix(in srgb, currentColor 12%, transparent) 120deg,
+    currentColor 340deg,
+    transparent 360deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--s) / 9 - 0.5px),
+    #000 calc(100% - var(--s) / 9)
+  );
+  mask: radial-gradient(farthest-side, transparent calc(100% - var(--s) / 9 - 0.5px), #000 calc(100% - var(--s) / 9));
+  animation: spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .marinara-spinner {
+    animation-duration: 2.5s;
+  }
+}
+
 .mari-chat-option-switch {
   background: var(--marinara-chat-option-switch-off);
 }
@@ -2669,8 +2805,8 @@
 }
 
 /* Animated accents should repaint at their tick cadence, not start color, border
-   and shadow transitions across every mounted control between ticks. Desktop
-   gets Accent Pulse by default, so this applies to every pointer type.
+   and shadow transitions across every mounted control between ticks.
+   This applies to every pointer type when accent animation is enabled.
    ponytail: root colors still update at 2 Hz; isolated accent layers are the
    upgrade path if device profiles need a smaller rendering budget. */
 html[data-marinara-accent-animation] *,
@@ -2713,6 +2849,13 @@ html[data-marinara-accent-animation] *::after {
   flex: 1 1 18rem;
   align-items: center;
   gap: 0.75rem;
+}
+
+/* Without section tabs, the actions get a row of their own on phones, where Save shows its icon only. */
+@media (max-width: 47.999rem) {
+  .mari-editor-header:not(.mari-editor-header--with-nav) .mari-editor-save-label {
+    display: none;
+  }
 }
 
 .mari-editor-header--with-nav {
@@ -2865,7 +3008,8 @@ html[data-marinara-accent-animation] *::after {
 .mari-editor-title-line .mari-editor-title-input {
   width: auto;
   min-width: 4rem;
-  max-width: 100%;
+  /* Leave the 0.5rem gap before the byline, so a long name hides the byline instead of pushing it past the line. */
+  max-width: calc(100% - 0.5rem);
   /* The byline gives way first; the name only truncates when the line itself is too narrow. */
   flex: 0 0 auto;
   overflow: hidden;
@@ -3107,12 +3251,14 @@ html[data-mari-ios-webkit] :is(.mari-modal, .mari-right-panel-content) [class*="
 }
 
 /* Resolve the app background before the panel remaps its neutral-surface tokens.
-   An opaque backing keeps covered settings from showing through without blur. */
+   An opaque backing keeps covered settings from showing through without blur.
+   An editor shell (the connection window, a character's sprite window) keeps its editor surface, as in other browsers.
+   :where() keeps that exclusion at zero specificity, so Apply Colors on a chat-styled panel still outranks the backing. */
 html[data-mari-ios-webkit] .mari-modal {
-  --mari-modal-opaque-bg: var(--background);
+  --mari-modal-opaque-bg: var(--marinara-app-background-color, var(--background));
 }
 
-html[data-mari-ios-webkit] .mari-modal .mari-modal-panel {
+html[data-mari-ios-webkit] .mari-modal .mari-modal-panel:not(:where(.mari-editor-shell)) {
   background-color: var(--mari-modal-opaque-bg);
   background-image: linear-gradient(var(--marinara-chat-chrome-panel-bg), var(--marinara-chat-chrome-panel-bg));
 }
@@ -3130,7 +3276,7 @@ html[data-mari-ios-webkit]:not(
 
 /* Opt-in solid window (Connections): the chrome panel colour is translucent, so back it with the app background. */
 .mari-modal--opaque {
-  --mari-modal-opaque-bg: var(--background);
+  --mari-modal-opaque-bg: var(--marinara-app-background-color, var(--background));
 }
 
 .mari-modal--opaque .mari-modal-panel.marinara-chat-popover:not(.mari-window) {
@@ -3569,16 +3715,8 @@ html[data-mari-ios-webkit] :is([data-component="RightPanelMobile"], [data-compon
     padding-inline: 0.75rem;
   }
 
-  .mari-editor-actions .mari-editor-action--primary {
-    margin-right: auto;
-  }
-
   .mari-editor-action--compact {
     min-height: auto;
-  }
-
-  .mari-editor-actions .mari-editor-action--compact.mari-editor-action--primary {
-    margin-right: 0;
   }
 
   .mari-editor-body {
@@ -3639,6 +3777,11 @@ html[data-mari-ios-webkit] :is([data-component="RightPanelMobile"], [data-compon
   .mari-editor-header--with-nav .mari-editor-byline,
   .mari-editor-header--with-nav .mari-editor-save-label {
     display: none;
+  }
+
+  /* With the byline hidden there is no gap to leave. */
+  .mari-editor-header--with-nav .mari-editor-title-line .mari-editor-title-input {
+    max-width: 100%;
   }
 
   .mari-editor-header--with-nav .mari-editor-action {
@@ -3799,6 +3942,12 @@ html[data-mari-ios-webkit] :is([data-component="RightPanelMobile"], [data-compon
 @layer base {
   * {
     @apply border-[var(--border)];
+  }
+  /* Dialogs focus their own panel (tabindex -1) when no control can take focus, such as a phone
+     sheet with a hidden Close. Tab never lands there, so the browser's default ring (blue on iOS)
+     only drew a stray border around the whole sheet. */
+  [tabindex="-1"]:focus {
+    outline: none;
   }
 }
 
@@ -4954,6 +5103,32 @@ strong {
   text-transform: lowercase;
 }
 
+/* Copy (use-code-block-copy.ts) sits in a zero-height strip at the end of the block. The strip is sticky, so
+   when a tall block scrolls (Professor Mari caps hers) Copy stays in the bottom-right corner of what you can
+   see instead of scrolling away with the code, and settles into the block's bottom padding at the end.
+   The hook writes the block's own padding (themes change it) into --code-copy-pad (bottom) and
+   --code-copy-pad-right; --code-copy-inset is the gap to the block's edge.
+   bottom: 0 is the block's content edge, not its border: a scroller's padding is taken off the area a sticky
+   box sticks to, so the strip stops exactly where it rests at the end, and the shift puts Copy at the inset. */
+.mari-message-content .mari-md-codeblock > .docs-copy-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  height: 0;
+  /* Physical right: code is LTR in every locale. */
+  margin-right: calc(var(--code-copy-inset, 0.375rem) - var(--code-copy-pad-right, 1em));
+  pointer-events: none;
+  white-space: normal;
+}
+.mari-message-content .mari-md-codeblock > .docs-copy-dock > .docs-copy-button {
+  flex: none;
+  pointer-events: auto;
+  transform: translateY(calc(var(--code-copy-pad, 3rem) - var(--code-copy-inset, 0.375rem)));
+}
+
 /* Blockquotes */
 .mari-message-content .mari-md-blockquote {
   border: 1px solid var(--marinara-app-accent-solid);
@@ -5396,6 +5571,13 @@ strong {
 
 .mari-shell-panel-edge--right::after {
   right: 0;
+}
+
+/* The mirrored top bar (desktop sidebar on the left) has the music players next to Home, on the right: the YouTube
+   video opens under them, away from the sidebar. */
+.mari-topbar[data-sidebar-side="left"] [data-component="YouTubeVideoPanel"][data-video-shown] {
+  left: auto;
+  right: max(0.5rem, var(--mari-safe-area-inset-right));
 }
 
 .mari-shell-panel-slot {
@@ -9164,7 +9346,9 @@ html[data-marinara-reduced-effects="true"] .mari-window {
    applies to every matched row, so a streaming, hovered or focused row is rendered in full to keep
    its menus and overhanging controls unclipped. The last few rows are rendered in full because a
    row that mounts at the bottom (a finished reply) would otherwise render at its estimate first
-   and jump the scroll. */
+   and jump the scroll. A row also renders in full until useChatRowsMeasured has seen its height:
+   rows above the opening position never rendered, and in Linux WebKit one that scrolled into view
+   left its estimate a frame later, under the reader's tap or a message jump (#9842). */
 [data-message-id] {
   content-visibility: auto;
   contain-intrinsic-size: auto 6rem;
@@ -9173,7 +9357,17 @@ html[data-marinara-reduced-effects="true"] .mari-window {
 [data-message-id]:is(.mari-roleplay-message-row, .mari-message-narrator) {
   contain-intrinsic-size: auto 12rem;
 }
-[data-message-id]:is([aria-busy="true"], :hover, :focus-within),
+[data-message-id]:is([aria-busy="true"], :hover, :focus-within, :not([data-row-measured])),
 :nth-last-child(-n + 6) > [data-message-id] {
   content-visibility: visible;
+}
+
+/* iPadOS/iOS pick a picture up for native drag and drop after a short press, which swallows the tap:
+   tapping a character or persona picture often did nothing while its name worked. Pictures inside
+   buttons and links never start a drag or a callout on touch screens. */
+@media (hover: none) {
+  :is(button, a, [role="button"]) img {
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+  }
 }

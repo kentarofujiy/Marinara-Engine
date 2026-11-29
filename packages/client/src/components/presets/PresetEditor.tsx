@@ -4,7 +4,11 @@ import {
   withoutPresetTokenLimits,
   type GamePresetStorySettings,
 } from "@marinara-engine/shared";
-import { GenerationParametersFields, getEditableGenerationParameters } from "../ui/GenerationParametersEditor";
+import {
+  GenerationParametersFields,
+  getEditableGenerationParameters,
+  pickEditableGenerationParameters,
+} from "../ui/GenerationParametersEditor";
 // ──────────────────────────────────────────────
 // Full-Page Preset Editor
 // Tabs: Overview · Sections · Prompts · Regex
@@ -49,7 +53,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  Save,
+  Upload,
   Trash2,
   FileText,
   Settings2,
@@ -72,7 +76,6 @@ import {
   AlertTriangle,
   Copy,
   Camera,
-  Loader2,
   MessageCircleQuestion,
   Regex,
   Pencil,
@@ -81,6 +84,7 @@ import { cn } from "../../lib/utils";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
 import { MacroTextarea } from "../ui/MacroTextarea";
+import { Select } from "../ui/Select";
 import { applyTextareaQuoteFormat } from "../../lib/textarea-quotes";
 import { api } from "../../lib/api-client";
 import { requestProfessorMariOpen } from "../../lib/professor-mari-open";
@@ -110,9 +114,9 @@ import { useRegexScripts } from "../../hooks/use-regex-scripts";
 import { PresetVariablesEditor, reorderIdsByOffset, reorderIdsToGap } from "./PresetVariablesEditor";
 import { useMariCompanionEditor, useMariEditorFields } from "../../hooks/use-mari-editor-fields";
 import { MariFieldReview, MariFieldReviewProvider, useMariFieldReview } from "../characters/MariFieldReview";
-import { SurfaceBackButton } from "../ui/SurfaceBackButton";
-import { SurfaceCloseButton } from "../ui/SurfaceCloseButton";
+import { EditorHeader, EditorHeaderAction, EditorSaveButton } from "../ui/EditorHeader";
 import { GameStoryBoundariesFields } from "../game/GameStoryBoundariesFields";
+import { Spinner } from "../ui/Spinner";
 
 // ── Tab definitions ──
 const TABS = [
@@ -145,6 +149,7 @@ const MARKER_LABELS: Record<MarkerType, string> = {
   current_scene_summary: "Current Scene Summary",
   recalled_scenes: "Recalled Scenes",
   recalled_messages: "Recalled Scenes",
+  memory_recall: "Memory Recall",
   id_macro_cards: "ID Macro Cards",
   world_info_before: "Lorebook Marker (Before)",
   world_info_after: "Lorebook Marker (After)",
@@ -600,7 +605,7 @@ export function PresetEditor() {
               disabled={stockCopyPending}
               className="mari-editor-action mari-editor-action--primary inline-flex px-3 py-2 disabled:opacity-50"
             >
-              {stockCopyPending ? <Loader2 size="0.875rem" className="animate-spin" /> : <Copy size="0.875rem" />}
+              {stockCopyPending ? <Spinner size="sm" /> : <Copy size="0.875rem" />}
               {localizeUi(
                 stockCopyPending
                   ? "ui.presets.preseteditor.creatingEditableCopy"
@@ -618,16 +623,17 @@ export function PresetEditor() {
   return (
     <div className="mari-editor-shell mari-editor-legacy-bridge flex flex-1 flex-col overflow-hidden">
       {/* ── Header ── */}
-      <div className="mari-editor-header mari-editor-header--with-nav">
-        <div className="mari-editor-header-main">
-          <SurfaceBackButton onClick={handleClose} />
-          <div className="mari-editor-icon-tile mari-panel-gradient-surface mari-panel-gradient--presets overflow-hidden">
-            {presetArtwork ? (
-              <img src={presetArtwork} alt="" className="h-full w-full object-cover" draggable={false} />
-            ) : (
-              <FileText size="1.125rem" className="max-md:!h-[0.875rem] max-md:!w-[0.875rem]" />
-            )}
-          </div>
+      <EditorHeader
+        onBack={handleClose}
+        icon={
+          presetArtwork ? (
+            <img src={presetArtwork} alt="" className="h-full w-full object-cover" draggable={false} />
+          ) : (
+            <FileText size="1.125rem" className="max-md:!h-[0.875rem] max-md:!w-[0.875rem]" />
+          )
+        }
+        iconClassName="mari-panel-gradient-surface mari-panel-gradient--presets overflow-hidden"
+        title={
           <input
             data-mari-field="name"
             value={localName}
@@ -639,72 +645,47 @@ export function PresetEditor() {
             className="mari-editor-title-input min-w-0 flex-1 placeholder:text-[var(--marinara-editor-muted)]"
             placeholder={localizeUi("ui.presets.preseteditor.presetName")}
           />
-        </div>
-
-        <EditorTabNavigation tabs={TABS} activeId={activeTab} onChange={scrollToSection} />
-
-        <div className="mari-editor-actions flex">
-          <button
-            type="button"
-            onClick={() => {
-              requestProfessorMariOpen({
-                destination: "omnibar",
-                draft: localizeUi("professorMari.handoff.explainResourceDraft"),
-                context: {
-                  source: "preset-editor",
-                  capability: "explain",
-                  resource: { kind: "preset", id: presetDetailId, label: data.preset.name },
-                },
-              });
-            }}
-            className="mari-editor-action inline-flex"
-            title={localizeUi("professorMari.handoff.ask")}
-            aria-label={localizeUi("professorMari.handoff.ask")}
-          >
-            <MessageCircleQuestion size="0.8125rem" />
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={updatePreset.isPending}
-            className="mari-editor-action mari-editor-action--primary inline-flex disabled:opacity-50"
-            aria-label={localizeUi("ui.noodle.noodlehome.save")}
-            title={localizeUi("ui.noodle.noodlehome.save")}
-          >
-            <Save size="0.8125rem" />
-            <span className="mari-editor-save-label">{localizeUi("ui.noodle.noodlehome.save")}</span>
-          </button>
-          <button
-            onClick={handleExportPreset}
-            className="mari-editor-action inline-flex"
-            title={
-              dirty
-                ? localizeUi("ui.presets.preseteditor.saveCurrentEditsBeforeExporting")
-                : localizeUi("ui.presets.preseteditor.exportPreset")
-            }
-          >
-            <svg
-              width="0.9375rem"
-              height="0.9375rem"
-              viewBox="0 0 20 20"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                d="M10 13V3m0 0l-4 4m4-4l4 4"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <rect x="3" y="15" width="14" height="2" rx="1" fill="currentColor" />
-            </svg>
-          </button>
-          <button onClick={handleDelete} className="mari-editor-action inline-flex">
-            <Trash2 size="0.9375rem" />
-          </button>
-        </div>
-        <SurfaceCloseButton dividerClassName="" />
-      </div>
+        }
+        nav={<EditorTabNavigation tabs={TABS} activeId={activeTab} onChange={scrollToSection} />}
+        actions={
+          <>
+            <EditorHeaderAction
+              icon={<MessageCircleQuestion size="0.8125rem" />}
+              label={localizeUi("professorMari.handoff.ask")}
+              onClick={() => {
+                requestProfessorMariOpen({
+                  destination: "omnibar",
+                  draft: localizeUi("professorMari.handoff.explainResourceDraft"),
+                  context: {
+                    source: "preset-editor",
+                    capability: "explain",
+                    resource: { kind: "preset", id: presetDetailId, label: data.preset.name },
+                  },
+                });
+              }}
+            />
+            <EditorSaveButton
+              label={localizeUi("ui.noodle.noodlehome.save")}
+              onClick={handleSave}
+              disabled={updatePreset.isPending}
+            />
+            <EditorHeaderAction
+              icon={<Upload size="0.9375rem" />}
+              label={
+                dirty
+                  ? localizeUi("ui.presets.preseteditor.saveCurrentEditsBeforeExporting")
+                  : localizeUi("ui.presets.preseteditor.exportPreset")
+              }
+              onClick={handleExportPreset}
+            />
+            <EditorHeaderAction
+              icon={<Trash2 size="0.9375rem" />}
+              label={localizeUi("ui.panels.presetspanel.deletePreset")}
+              onClick={handleDelete}
+            />
+          </>
+        }
+      />
 
       {/* Saved toast */}
       {showSaved && (
@@ -810,7 +791,10 @@ export function PresetEditor() {
               <h3 className="text-sm font-semibold">{localizeUi("generationParameters.preset.title")}</h3>
               <p className="text-xs text-[var(--muted-foreground)]">{localizeUi("generationParameters.preset.hint")}</p>
               <GenerationParametersFields
-                value={getEditableGenerationParameters(DEFAULT_GENERATION_PARAMS, localParameters)}
+                value={getEditableGenerationParameters(
+                  pickEditableGenerationParameters(DEFAULT_GENERATION_PARAMS),
+                  localParameters,
+                )}
                 showServiceTier
                 showTokenLimits={false}
                 onChange={(next) => {
@@ -877,18 +861,20 @@ function PresetRegexTab({
   return (
     <div className="space-y-6" data-preset-regex>
       <div className="mari-editor-panel space-y-3 p-4">
-        <label className="flex flex-wrap items-center justify-between gap-3 text-sm font-medium">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm font-medium">
           {t("presets.regex.defaultMode")}
-          <select
+          <Select
+            label={t("presets.regex.defaultMode")}
             className="mari-editor-input px-3 py-2 text-sm"
             value={mode}
-            onChange={(event) => onModeChange(event.target.value as ScopedRegexMode)}
-          >
-            <option value="disabled">{t("ui.agents.agenteditor.disabled")}</option>
-            <option value="exclusive">{t("ui.chat.chatsettingsdrawer.exclusive")}</option>
-            <option value="chat">{t("ui.chat.chatsettingsdrawer.chat")}</option>
-          </select>
-        </label>
+            onChange={(next) => onModeChange(next as ScopedRegexMode)}
+            options={[
+              { value: "disabled", label: t("ui.agents.agenteditor.disabled") },
+              { value: "exclusive", label: t("ui.chat.chatsettingsdrawer.exclusive") },
+              { value: "chat", label: t("ui.chat.chatsettingsdrawer.chat") },
+            ]}
+          />
+        </div>
         <p className="text-xs text-[var(--marinara-editor-muted)]">{t("presets.regex.defaultHelp")}</p>
       </div>
       <div className="mari-editor-panel space-y-3 p-4">
@@ -898,25 +884,19 @@ function PresetRegexTab({
           <Plus size="1rem" />
           {t("ui.characters.characterregexsection.createRegex")}
         </button>
-        <label className="flex flex-wrap items-center gap-3 text-sm">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
           {t("presets.regex.addExisting")}
-          <select
-            value=""
+          <Select
+            label={t("presets.regex.addExisting")}
+            value={null}
+            placeholder={t("presets.regex.chooseScript")}
             className="mari-editor-input min-w-0 max-w-full px-3 py-2 text-sm"
-            onChange={(event) => {
-              if (event.target.value) void openScript(event.target.value);
-            }}
-          >
-            <option value="">{t("presets.regex.chooseScript")}</option>
-            {(scripts ?? [])
+            onChange={(next) => void openScript(next)}
+            options={(scripts ?? [])
               .filter((script) => !linkedScripts.includes(script))
-              .map((script) => (
-                <option key={script.id} value={script.id}>
-                  {script.name}
-                </option>
-              ))}
-          </select>
-        </label>
+              .map((script) => ({ value: script.id, label: script.name }))}
+          />
+        </div>
         {linkedScripts.length === 0 && (
           <p className="text-xs text-[var(--marinara-editor-muted)]">{t("presets.regex.noScripts")}</p>
         )}
@@ -1051,7 +1031,7 @@ export function QuickPresetSectionsEditor({
           disabled={quickCopyPending}
           className="mari-editor-action mari-editor-action--primary inline-flex px-3 py-2 disabled:opacity-50"
         >
-          {quickCopyPending ? <Loader2 size="0.875rem" className="animate-spin" /> : <Copy size="0.875rem" />}
+          {quickCopyPending ? <Spinner size="sm" /> : <Copy size="0.875rem" />}
           {t(
             quickCopyPending
               ? "ui.presets.preseteditor.creatingEditableCopy"
@@ -1456,6 +1436,7 @@ function SectionsTab({
     if (type === "current_scene_summary") return localizeUi("ui.presets.sectionstab.currentSceneSummary");
     if (type === "recalled_scenes" || type === "recalled_messages")
       return localizeUi("ui.presets.sectionstab.recalledScenes");
+    if (type === "memory_recall") return localizeUi("ui.presets.sectionstab.memoryRecall");
     return MARKER_LABELS[type];
   };
 
@@ -1939,25 +1920,27 @@ function SectionsTab({
                 <label className={cn("text-[var(--muted-foreground)]", compact && "max-sm:text-[0.625rem]")}>
                   {localizeUi("ui.presets.sectionstab.position")}
                 </label>
-                <select
+                <Select
+                  id={`preset-section-position-${section.id}`}
+                  label={localizeUi("ui.presets.sectionstab.positionField")}
                   value={section.injectionPosition ?? "ordered"}
-                  onChange={(e) =>
+                  onChange={(next) =>
                     onUpdateSection.mutate({
                       presetId,
                       sectionId: section.id,
-                      injectionPosition: e.target.value,
+                      injectionPosition: next,
                     })
                   }
-                  data-preset-section-position
                   className={cn(
                     "mari-editor-field px-2 py-1 text-xs",
                     compact &&
                       "max-sm:h-7 max-sm:min-w-0 max-sm:max-w-[12rem] max-sm:px-1.5 max-sm:py-1 max-sm:text-[0.6875rem]",
                   )}
-                >
-                  <option value="ordered">{localizeUi("ui.presets.sectionstab.orderedInSequence")}</option>
-                  <option value="depth">{localizeUi("ui.presets.sectionstab.depthFromEndOfChat")}</option>
-                </select>
+                  options={[
+                    { value: "ordered", label: localizeUi("ui.presets.sectionstab.orderedInSequence") },
+                    { value: "depth", label: localizeUi("ui.presets.sectionstab.depthFromEndOfChat") },
+                  ]}
+                />
                 {section.injectionPosition === "depth" && (
                   <>
                     <label className={cn("text-[var(--muted-foreground)]", compact && "max-sm:text-[0.625rem]")}>
@@ -2227,26 +2210,28 @@ function SectionsTab({
                             })
                           }
                         />
-                        <select
+                        <Select
+                          id={`preset-section-role-${section.id}`}
+                          label={localizeUi("ui.presets.sectionstab.roleField")}
                           value={role}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             onUpdateSection.mutate({
                               presetId,
                               sectionId: section.id,
-                              role: e.target.value,
+                              role: next,
                             })
                           }
-                          data-preset-section-role
                           className={cn(
                             "mari-editor-field px-2 py-1.5 text-xs",
                             compact &&
                               "max-sm:h-7 max-sm:w-fit max-sm:max-w-full max-sm:self-start max-sm:px-1.5 max-sm:py-1 max-sm:text-[0.6875rem]",
                           )}
-                        >
-                          <option value="system">{localizeUi("ui.presets.sectionstab.system")}</option>
-                          <option value="user">{localizeUi("ui.presets.sectionstab.user")}</option>
-                          <option value="assistant">{localizeUi("ui.presets.sectionstab.assistant")}</option>
-                        </select>
+                          options={[
+                            { value: "system", label: localizeUi("ui.presets.sectionstab.system") },
+                            { value: "user", label: localizeUi("ui.presets.sectionstab.user") },
+                            { value: "assistant", label: localizeUi("ui.presets.sectionstab.assistant") },
+                          ]}
+                        />
                       </div>
 
                       {/* Content (not for markers) */}
@@ -2317,13 +2302,15 @@ function SectionsTab({
                                     ? localizeUi("ui.presets.sectionstab.currentSceneSummaryDescription")
                                     : mc.type === "recalled_scenes" || mc.type === "recalled_messages"
                                       ? localizeUi("ui.presets.sectionstab.recalledScenesDescription")
-                                      : mc.type === "chat_summary"
-                                        ? localizeUi(
-                                            "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
-                                          )
-                                        : localizeUi(
-                                            "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
-                                          )}
+                                      : mc.type === "memory_recall"
+                                        ? localizeUi("ui.presets.sectionstab.memoryRecallDescription")
+                                        : mc.type === "chat_summary"
+                                          ? localizeUi(
+                                              "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
+                                            )
+                                          : localizeUi(
+                                              "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
+                                            )}
                               </p>
                               {["lorebook", "world_info_before", "world_info_after"].includes(mc.type) && (
                                 <p className="mt-1 text-[var(--warning)]">
@@ -2347,29 +2334,30 @@ function SectionsTab({
                         <label className={cn("text-[var(--muted-foreground)]", compact && "max-sm:text-[0.625rem]")}>
                           {localizeUi("ui.presets.sectionstab.group")}
                         </label>
-                        <select
+                        <Select
+                          id={`preset-section-group-${section.id}`}
+                          label={localizeUi("ui.presets.sectionstab.groupField")}
                           value={section.groupId ?? ""}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             onUpdateSection.mutate({
                               presetId,
                               sectionId: section.id,
-                              groupId: e.target.value || null,
+                              groupId: next || null,
                             })
                           }
-                          data-preset-section-group
                           className={cn(
                             "mari-editor-field px-2 py-1 text-xs",
                             compact &&
                               "max-sm:h-7 max-sm:min-w-0 max-sm:max-w-[12rem] max-sm:px-1.5 max-sm:py-1 max-sm:text-[0.6875rem]",
                           )}
-                        >
-                          <option value="">{localizeUi("ui.presets.sectionstab.noGroup")}</option>
-                          {[...groupMap.values()].map((g: any) => (
-                            <option key={g.id} value={g.id}>
-                              {g.name}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: "", label: localizeUi("ui.presets.sectionstab.noGroup") },
+                            ...[...groupMap.values()].map((g: any) => ({
+                              value: g.id as string,
+                              label: g.name as string,
+                            })),
+                          ]}
+                        />
                         {groupMap.size === 0 && (
                           <span
                             className={cn(

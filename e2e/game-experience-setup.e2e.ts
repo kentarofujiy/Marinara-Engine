@@ -11,6 +11,7 @@ import {
   worldSpatialDraft,
   type MultiplayerPlayer,
 } from "@marinara-engine/shared";
+import { chooseOption } from "./select-field.js";
 
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -448,6 +449,37 @@ for (const isNewGame of [true, false]) {
     await page.route("**/api/lorebooks", (route) => route.fulfill({ json: books }));
     await page.route("**/api/lorebooks/keeper-book/entries", (route) => route.fulfill({ json: [] }));
     let failEntryFetch = true;
+    // A book's entries are read only when that book is opened in the picker (#9645).
+    const entryReads: string[] = [];
+    page.on("request", (request) => {
+      const match = /\/api\/lorebooks\/([^/]+)\/entries$/u.exec(new URL(request.url()).pathname);
+      if (match && request.method() === "GET") entryReads.push(match[1]!);
+    });
+    // Picks are checked by id; the server answers only for entries play would read.
+    await page.route("**/api/lorebooks/entries/eligible", (route) => {
+      if (failEntryFetch) return route.fulfill({ status: 503, json: { error: "Temporary entry loading failure" } });
+      const ids = (route.request().postDataJSON() as { ids: string[] }).ids;
+      const known = [
+        {
+          id: "keyword-entry",
+          lorebookId: "free-book",
+          name: "Keyword entry",
+          enabled: true,
+          constant: false,
+          order: 0,
+        },
+        {
+          id: "constant-entry",
+          lorebookId: "free-book",
+          name: "Constant entry",
+          enabled: true,
+          constant: true,
+          order: 1,
+        },
+        { id: "chat-disabled-entry", lorebookId: "free-book", name: "Chat disabled entry", enabled: true, order: 3 },
+      ];
+      return route.fulfill({ json: known.filter((entry) => ids.includes(entry.id)) });
+    });
     await page.route("**/api/lorebooks/free-book/entries", (route) =>
       failEntryFetch
         ? route.fulfill({ status: 503, json: { error: "Temporary entry loading failure" } })
@@ -525,11 +557,11 @@ for (const isNewGame of [true, false]) {
       await expect(legacy.getByText("Legacy package setup fixture", { exact: true })).toBeVisible();
       await expect(legacy).toHaveCSS("opacity", "1");
       await page.screenshot({ path: testInfo.outputPath("setup-imported-legacy-experience.png") });
-      await expect(legacy.getByRole("button", { name: "Close setup", exact: true })).toBeFocused();
+      await expect(legacy.getByRole("button", { name: "Close Legacy fixture", exact: true })).toBeFocused();
       await page.keyboard.press("Shift+Tab");
       await expect(legacy.getByRole("button", { name: "Back", exact: true })).toBeFocused();
       await page.keyboard.press("Tab");
-      await expect(legacy.getByRole("button", { name: "Close setup", exact: true })).toBeFocused();
+      await expect(legacy.getByRole("button", { name: "Close Legacy fixture", exact: true })).toBeFocused();
       await legacy.getByRole("button", { name: "Back", exact: true }).click();
       await expect(wizard).toBeFocused();
       await expect(wizard.getByText(/The saved Experience is unavailable/u)).toHaveCount(0);
@@ -601,8 +633,11 @@ for (const isNewGame of [true, false]) {
     await expect(wizard.getByRole("heading", { name: "Goals", exact: true })).toBeVisible();
     await next();
     await wizard.getByRole("button", { name: "Select individual entries", exact: true }).click();
-    await expect(wizard.locator("summary").filter({ hasText: "Keeper lore" })).toHaveCount(0);
+    const pickerBooks = wizard.locator('[data-component="GameSetupLoreEntryPicker.Books"]');
+    await expect(pickerBooks.getByRole("button", { name: /Unattached lore/u })).toBeVisible();
+    await expect(pickerBooks.getByRole("button", { name: /Keeper lore/u })).toHaveCount(0);
     await expect(wizard.getByRole("alert")).toContainText("Could not load the entries.");
+    expect(entryReads).toEqual([]);
     await next();
     await next();
     await expect(wizard.getByRole("button", { name: "Create world", exact: true })).toBeDisabled();
@@ -613,8 +648,12 @@ for (const isNewGame of [true, false]) {
     failEntryFetch = false;
     await wizard.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(wizard.getByRole("alert")).toHaveCount(0);
-    await wizard.locator("summary").filter({ hasText: "Unattached lore" }).click();
+    // The kept pick is listed with its book, and its book leads the list.
+    await expect(wizard.getByText("Keyword entry", { exact: true })).toBeVisible();
+    await expect(wizard.getByText("1 of 100 entries picked", { exact: true })).toBeVisible();
+    await pickerBooks.getByRole("button", { name: /Unattached lore/u }).click();
     await expect(wizard.getByRole("checkbox")).toHaveCount(2);
+    expect(entryReads).toEqual(["free-book"]);
     await expect(wizard.getByRole("checkbox").first()).toHaveAccessibleName("Constant entry");
     await expect(wizard.getByRole("checkbox", { name: "Keyword entry", exact: true })).toBeChecked();
     await page.screenshot({ path: testInfo.outputPath("setup-lore-entry-picker.png") });
@@ -694,7 +733,7 @@ test("Experience without inline setup keeps its own setup dialog", async ({ page
   const dialog = page.getByRole("dialog", { name: "Legacy only fixture", exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("Legacy package setup fixture", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Close setup", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Close Legacy only fixture", exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Back", exact: true })).toBeVisible();
   // The package owns the whole form here, so none of the wizard's own steps stay on screen behind it.
   await expect(wizard).toHaveCount(0);
@@ -948,14 +987,14 @@ test("A setting kit is off by default, can be picked, written for the setting, e
   await wizard.getByLabel("Scene", { exact: true }).first().fill("Harbor road");
   await wizard.getByLabel("Open tiles", { exact: true }).fill("Quay");
   // Its art and music (worldgen W6f): the modern day's own family, changed to the jazz age's.
-  await expect(wizard.getByLabel("Art and music", { exact: true })).toHaveValue("modern");
-  await wizard.getByLabel("Art and music", { exact: true }).selectOption({ label: "Jazz age" });
+  await expect(wizard.getByLabel("Art and music", { exact: true })).toHaveAttribute("data-value", "modern");
+  await chooseOption(page, wizard.getByLabel("Art and music", { exact: true }), "Jazz age");
   // Retyping the places keeps the settlements on the layer of that name.
   const settlements = wizard.getByLabel("Which of them holds the settlements", { exact: true });
-  await expect(settlements.locator("option:checked")).toHaveText("city");
+  await expect(settlements).toContainText("city");
   await wizard.getByLabel("Places, outermost first", { exact: true }).fill("country, city, quarter");
-  await expect(settlements.locator("option:checked")).toHaveText("city");
-  await settlements.selectOption({ label: "quarter" });
+  await expect(settlements).toContainText("city");
+  await chooseOption(page, settlements, "quarter");
 
   await page.screenshot({ path: testInfo.outputPath("setting-kit-editor.png"), fullPage: true });
 

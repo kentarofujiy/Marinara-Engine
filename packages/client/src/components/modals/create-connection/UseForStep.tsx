@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import {
   LOCAL_SIDECAR_CONNECTION_ID,
   MODEL_LISTS,
+  speaksOpenAIChat,
   type ConnectionAccountListItem,
   type ConnectionPickerKind,
 } from "@marinara-engine/shared";
@@ -21,17 +21,20 @@ import { useDecisionOptions, useSelectDecisionModel } from "../../../hooks/use-d
 import { useJobModels } from "../../connections/ConnectionDefaults";
 import type { ConnectionRowData } from "../../connections/ConnectionRow";
 import { catalogMatchesKind, JOB, jobLabelKey, matchesKind, type JobKey } from "../../../lib/connection-jobs";
-import type { RemoteConnectionModel } from "../../../lib/connection-model-selection";
+import { isDecisionCatalogModel, type RemoteConnectionModel } from "../../../lib/connection-model-selection";
 import { mediaRowFor } from "../../../lib/media-source";
 import {
   errorText,
   kindsOf,
+  NATIVE_DECISION_SOURCE,
   mediaBackendOf,
   PRIMARY_CLASS,
   SECONDARY_CLASS,
   type ServiceId,
   type Target,
 } from "./shared";
+import { Spinner } from "../../ui/Spinner";
+import { Checkbox } from "../../ui/Checkbox";
 
 type UseKind = Exclude<ConnectionPickerKind, "all">;
 /** The job each model type serves, in row order. */
@@ -64,6 +67,17 @@ export function usesOf(
     if (own) {
       const name = models.find((model) => model.id === own.model)?.name;
       return [{ kind, job, model: own.model!, rowId: own.id, ...(name ? { name } : {}) }];
+    }
+    // A service with decision models of its own offers one: in the plan first, Jev Latest first among those.
+    if (kind === "decision" && NATIVE_DECISION_SOURCE[provider as ServiceId]) {
+      const decisions = models.filter(isDecisionCatalogModel);
+      const best =
+        decisions.find((model) => model.subscriptionIncluded && model.id === "typesafe/jev-latest") ??
+        decisions.find((model) => model.subscriptionIncluded) ??
+        decisions[0];
+      if (best) return [{ kind, job, model: best.id, name: best.name }];
+      // Gemini has no log-probabilities to fall back on: without a decision model of its own it offers none.
+      if (!speaksOpenAIChat(provider)) return [];
     }
     const logprobs = kind === "decision" ? models.filter((model) => model.capabilities?.logprobs) : [];
     const asText = kind === "chat" || (kind === "decision" && !logprobs.length && wanted === "decision");
@@ -166,7 +180,11 @@ export function UseForStep({ target, service, accounts, accountName, job, servic
           apiKey: "",
           baseUrl: account.baseUrl ?? "",
           accountId: account.id,
-          decisionSource: "openai_compatible",
+          decisionSource: (catalog.data?.models ?? []).some(
+            (model) => model.id === use.model && isDecisionCatalogModel(model),
+          )
+            ? (NATIVE_DECISION_SOURCE[account.provider as ServiceId] ?? "openai_compatible")
+            : "openai_compatible",
           model: use.model,
         })) as { id?: string });
       if (!created.id) return undefined;
@@ -258,7 +276,7 @@ export function UseForStep({ target, service, accounts, accountName, job, servic
         )}
         {loading ? (
           <p role="status" className="flex items-center gap-2 text-sm text-[var(--muted-foreground)]">
-            <Loader2 size="0.875rem" className="animate-spin" aria-hidden />
+            <Spinner size="sm" aria-hidden="true" />
             {t("connections.add.readingCatalog")}
           </p>
         ) : uses.length === 0 && !catalog.isError ? (
@@ -274,8 +292,7 @@ export function UseForStep({ target, service, accounts, accountName, job, servic
                 data-add-connection-use={use.job}
                 className="flex min-h-14 cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] px-3 py-2 hover:bg-[var(--marinara-chat-chrome-highlight-bg)]"
               >
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={isTicked(use)}
                   onChange={() => toggle(use)}
                   disabled={busy}
@@ -321,7 +338,7 @@ export function UseForStep({ target, service, accounts, accountName, job, servic
           disabled={busy || loading}
           onClick={() => void done()}
         >
-          {busy && <Loader2 size="0.75rem" className="animate-spin" aria-hidden />}
+          {busy && <Spinner size="sm" aria-hidden="true" />}
           {t("connections.add.done")}
         </button>
       </div>

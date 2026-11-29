@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { currentRoomGeneration, resolveRoomGenerationPolicy } from "../multiplayer/generation-policy.js";
+import { hasChatMetadataSecretMask, sealChatMetadataSecrets } from "../../utils/stored-secrets.js";
 // ──────────────────────────────────────────────
 // Storage: Chats
 // ──────────────────────────────────────────────
@@ -223,6 +224,28 @@ async function withPatchQueues<T>(
 
 export async function withChatMetadataPatchQueue<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
   return withPatchQueue(metadataPatchQueues, chatId, operation);
+}
+
+/** Acquire message queues before the transaction, including messages added while waiting. */
+export async function withChatMessagePatchTransaction<T>(
+  db: DB,
+  chatId: string,
+  operation: (tx: DB) => Promise<T>,
+): Promise<T> {
+  for (;;) {
+    const ids = (await db.select({ id: messages.id }).from(messages).where(eq(messages.chatId, chatId))).map(
+      (row) => row.id,
+    );
+    const locked = new Set(ids);
+    const result = await withPatchQueues(messageExtraPatchQueues, ids, () =>
+      db.transaction(async (tx) => {
+        const current = await tx.select({ id: messages.id }).from(messages).where(eq(messages.chatId, chatId));
+        if (current.some((row) => !locked.has(row.id))) return null;
+        return { value: await operation(tx) };
+      }),
+    );
+    if (result) return result.value;
+  }
 }
 
 /**
@@ -1650,7 +1673,7 @@ export function createChatsStorage(db: DB) {
         personaCharacterId: input.personaCharacterId ?? null,
         promptPresetId: input.promptPresetId,
         connectionId: input.connectionId,
-        metadata: JSON.stringify(metadata),
+        metadata: JSON.stringify(sealChatMetadataSecrets(metadata)),
         lastMessageAt: null,
         createdAt: timestamp.createdAt,
         updatedAt: timestamp.updatedAt,
@@ -1882,7 +1905,15 @@ export function createChatsStorage(db: DB) {
       }
       await db
         .update(chats)
-        .set({ metadata: JSON.stringify(metadata), updatedAt: now() })
+        .set({
+          metadata: JSON.stringify(
+            sealChatMetadataSecrets(
+              { ...metadata },
+              hasChatMetadataSecretMask(metadata) ? parseMetadata((await this.getById(id))?.metadata) : null,
+            ),
+          ),
+          updatedAt: now(),
+        })
         .where(eq(chats.id, id));
       return this.getById(id);
     },
@@ -2006,7 +2037,7 @@ export function createChatsStorage(db: DB) {
         await db
           .update(chats)
           .set({
-            metadata: JSON.stringify(merged),
+            metadata: JSON.stringify(sealChatMetadataSecrets(merged, current)),
             ...(stamp && { writeOrdinalCounter: stamp.ordinal }),
             ...(opts.touchUpdatedAt !== false && { updatedAt: now() }),
           })
@@ -2060,7 +2091,7 @@ export function createChatsStorage(db: DB) {
         await db
           .update(chats)
           .set({
-            metadata: JSON.stringify(merged),
+            metadata: JSON.stringify(sealChatMetadataSecrets(merged, current)),
             characterIds: JSON.stringify(characterIds),
             ...(stamp && { writeOrdinalCounter: stamp.ordinal }),
             ...(opts.touchUpdatedAt !== false && { updatedAt: now() }),

@@ -36,6 +36,7 @@ import {
   GREETING_IMAGE_BAKE_MAX_PER_REQUEST,
   type CharacterData,
   type CharacterCatalogPage,
+  type CharacterCatalogSummaryEntry,
   type CharacterCatalogSummaryPage,
   type CharacterCardVersion,
   type Persona,
@@ -46,6 +47,8 @@ import {
 } from "@marinara-engine/shared";
 import type { CustomTagPatch } from "../lib/custom-emoji";
 import type { GalleryTagKind } from "@marinara-engine/shared";
+import { galleryImageUploadForm, type GalleryImageUploadInput } from "../lib/gallery-image-upload";
+export type { GalleryImageUploadInput, GalleryImageUploadMetadata } from "../lib/gallery-image-upload";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -75,6 +78,8 @@ export const characterKeys = {
   detail: (id: string) => [...characterKeys.all, "detail", id] as const,
   versions: (id: string) => [...characterKeys.detail(id), "versions"] as const,
   gallery: (id: string) => [...characterKeys.all, "gallery", id] as const,
+  /** Every character's pictures labeled "background" (the background library's All characters). */
+  galleryBackgrounds: () => [...characterKeys.all, "gallery-backgrounds"] as const,
   galleryClips: (id: string) => [...characterKeys.all, "gallery", id, "clips"] as const,
   personaGallery: (id: string) => ["persona-gallery", id] as const,
   personaGalleryClips: (id: string) => ["persona-gallery", id, "clips"] as const,
@@ -203,6 +208,58 @@ export function useAllCharacterCatalog(enabled = true) {
     queryFn: async ({ signal }) =>
       (await api.get<CharacterCatalogSummaryPage>("/characters/catalog?view=summary", { signal })).items,
     enabled,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Shown by the catalog when a card has no summary, creator notes or description. */
+const CATALOG_EMPTY_SUMMARY = "No creator notes yet.";
+
+/** A summary catalog entry in the shape of a full character row, holding only what lists read. */
+function catalogEntryToCharacterRow(entry: CharacterCatalogSummaryEntry) {
+  const extensions: Record<string, unknown> = { fav: entry.favorite, nameAliases: entry.nameAliases };
+  if (entry.nameColor) extensions.nameColor = entry.nameColor;
+  if (entry.avatarCrop) extensions.avatarCrop = entry.avatarCrop;
+  return {
+    id: entry.id,
+    comment: entry.comment,
+    avatarPath: entry.avatarPath,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    data: {
+      name: entry.name,
+      summary: entry.summary === CATALOG_EMPTY_SUMMARY ? "" : entry.summary,
+      tags: entry.tags,
+      creator: entry.creator,
+      character_version: entry.version,
+      extensions,
+    },
+  };
+}
+
+/**
+ * Every character as light rows (name, short summary, tags, picture), shaped like `useCharacters()` rows. For
+ * search, pickers and name lookups: `useCharacters()` downloads every card's whole text page by page (several MB
+ * for a large library, seconds on a tablet), and these surfaces never read it. Never use it to read card text.
+ */
+export function useCharacterListRows(options: { enabled?: boolean; includeBuiltIn?: boolean } = {}) {
+  const includeBuiltIn = options.includeBuiltIn === true;
+  return useQuery({
+    queryKey: [...characterKeys.list(), "catalog", "rows", includeBuiltIn] as const,
+    // Drains every catalog page: one page holds at most LIBRARY_PAGE_SIZE characters.
+    queryFn: async ({ signal }) =>
+      (
+        await collectAllPaginatedItems<CharacterCatalogSummaryEntry>((offset) => {
+          const params = new URLSearchParams({
+            view: "summary",
+            limit: String(LIBRARY_PAGE_SIZE),
+            offset: String(offset),
+          });
+          if (includeBuiltIn) params.set("includeBuiltIn", "true");
+          return api.get<CharacterCatalogSummaryPage>(`/characters/catalog?${params.toString()}`, { signal });
+        })
+      ).map(catalogEntryToCharacterRow),
+    enabled: options.enabled ?? true,
     staleTime: 5 * 60_000,
   });
 }
@@ -543,6 +600,10 @@ export interface SpriteCleanupRestoreResult {
 export interface CharacterGalleryImage {
   id: string;
   characterId: string;
+  sourceChatImageId?: string | null;
+  variantGroupId?: string | null;
+  variantSelected?: number;
+  generation?: string | null;
   filePath: string;
   prompt: string;
   provider: string;
@@ -551,8 +612,11 @@ export interface CharacterGalleryImage {
   height: number | null;
   customKind: GalleryTagKind | null;
   customName: string | null;
+  description?: string | null;
   createdAt: string;
   url: string;
+  /** Clean up kept the picture this image had before, so "Undo clean up" can put it back. */
+  hasCleanUpOriginal?: boolean;
 }
 
 export interface CharacterGalleryClip {
@@ -1074,11 +1138,12 @@ export function useUploadCharacterGalleryVideo(characterId: string) {
 export function useUploadCharacterGalleryImage(characterId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (files: File[]) => {
+    mutationFn: async (input: GalleryImageUploadInput) => {
+      const files = Array.isArray(input) ? input : input.files;
+      const metadata = Array.isArray(input) ? undefined : input;
       const uploads = await Promise.allSettled(
         files.map((file) => {
-          const formData = new FormData();
-          formData.append("file", file);
+          const formData = galleryImageUploadForm(file, metadata);
           return api.upload<CharacterGalleryImage>(`/characters/${characterId}/gallery/upload`, formData);
         }),
       );
@@ -1100,6 +1165,7 @@ export function useUploadCharacterGalleryImage(characterId: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: characterKeys.gallery(characterId) });
+      qc.invalidateQueries({ queryKey: characterKeys.galleryBackgrounds() });
     },
   });
 }
@@ -1140,6 +1206,7 @@ export function useBakeCharacterGalleryImages(characterId: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: characterKeys.gallery(characterId) });
+      qc.invalidateQueries({ queryKey: characterKeys.galleryBackgrounds() });
     },
   });
 }
@@ -1150,6 +1217,7 @@ export function useDeleteCharacterGalleryImage(characterId: string) {
     mutationFn: (imageId: string) => api.delete(`/characters/${characterId}/gallery/${imageId}`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: characterKeys.gallery(characterId) });
+      qc.invalidateQueries({ queryKey: characterKeys.galleryBackgrounds() });
     },
   });
 }
@@ -1173,6 +1241,7 @@ export function useTagCharacterGalleryImage(characterId: string) {
       api.patch<CharacterGalleryImage>(`/characters/${characterId}/gallery/${imageId}/tag`, patch),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: characterKeys.gallery(characterId) });
+      qc.invalidateQueries({ queryKey: characterKeys.galleryBackgrounds() });
     },
   });
 }
@@ -1182,6 +1251,10 @@ export function useTagCharacterGalleryImage(characterId: string) {
 export interface PersonaGalleryImage {
   id: string;
   personaId: string;
+  sourceChatImageId?: string | null;
+  variantGroupId?: string | null;
+  variantSelected?: number;
+  generation?: string | null;
   filePath: string;
   prompt: string;
   provider: string;
@@ -1190,6 +1263,7 @@ export interface PersonaGalleryImage {
   height: number | null;
   customKind: GalleryTagKind | null;
   customName: string | null;
+  description?: string | null;
   createdAt: string;
   url: string;
 }
@@ -1261,11 +1335,12 @@ export function useUploadPersonaGalleryVideo(personaId: string) {
 export function useUploadPersonaGalleryImage(personaId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (files: File[]) => {
+    mutationFn: async (input: GalleryImageUploadInput) => {
+      const files = Array.isArray(input) ? input : input.files;
+      const metadata = Array.isArray(input) ? undefined : input;
       const uploads = await Promise.allSettled(
         files.map((file) => {
-          const formData = new FormData();
-          formData.append("file", file);
+          const formData = galleryImageUploadForm(file, metadata);
           return api.upload<PersonaGalleryImage>(`/characters/personas/${personaId}/gallery/upload`, formData);
         }),
       );

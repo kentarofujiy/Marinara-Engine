@@ -36,17 +36,7 @@ import {
   type SpritePlacement,
   type SpriteSide,
 } from "@marinara-engine/shared";
-import {
-  BookOpen,
-  FileText,
-  Loader2,
-  ChevronUp,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  User,
-  Puzzle,
-} from "lucide-react";
+import { BookOpen, FileText, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, User, Puzzle } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useRenderTimer } from "../../lib/perf-diagnostics";
 import { getConnectedChatDisplayName } from "../../lib/chat-display";
@@ -63,7 +53,15 @@ import {
 import { useUIStore } from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { useGameStateStore } from "../../stores/game-state.store";
+import {
+  backgroundFileName,
+  backgroundShowsTimeOfDay,
+  backgroundShowsWeather,
+  readChatBackground,
+  useSceneShelter,
+} from "../../hooks/use-scene-shelter";
 import { useChatComposerFocused, useChatKeyboardOpen } from "../../hooks/use-visual-viewport-chat-bottom";
+import { useChatRowsMeasured } from "../../hooks/use-chat-rows-measured";
 import { useActiveLorebookEntries, useLorebooks } from "../../hooks/use-lorebooks";
 import { usePresetFull, usePresets } from "../../hooks/use-presets";
 import { useInstalledCapabilityPackages } from "../../hooks/use-capability-packages";
@@ -101,6 +99,7 @@ import {
   useGameChatStoryboards,
   useGenerateGameTurnStoryboard,
 } from "../../hooks/use-game-storyboards";
+import { Spinner } from "../ui/Spinner";
 
 type ChatData = ComponentProps<typeof ChatCommonOverlays>["chat"];
 
@@ -181,12 +180,38 @@ function useIsMobileToolbarViewport() {
   return isMobileViewport;
 }
 
-function WeatherEffectsConnected({ paused }: { paused: boolean }) {
+function WeatherEffectsConnected({ paused, backgroundBlurPx }: { paused: boolean; backgroundBlurPx: number }) {
   const weather = useGameStateStore((s) => s.current?.weather ?? null);
   const timeOfDay = useGameStateStore((s) => s.current?.time ?? null);
+  const location = useGameStateStore((s) => s.current?.location ?? null);
+  const chatId = useChatStore((s) => s.activeChat?.id ?? null);
+  const chatMetadata = useChatStore((s) => s.activeChat?.metadata);
+  const shelter = useSceneShelter(chatId, chatMetadata, location);
+  const shownBackground = useUIStore((s) => s.chatBackground);
+  const shownFile = backgroundFileName(shownBackground) ?? readChatBackground(chatMetadata);
+  // A weather or time of day version of the background already shows the weather or the sky.
+  const paintedWeather = backgroundShowsWeather(shownFile, weather);
+  const paintedTime = backgroundShowsTimeOfDay(shownFile, timeOfDay);
+  const blurStyle = getBackgroundBlurStyle(backgroundBlurPx);
+  const maskScale = blurStyle.transform ? Math.min(1.08, 1 + backgroundBlurPx * 0.0025) : 1;
+  const windowMask = useMemo(
+    () =>
+      paintedWeather && shownFile
+        ? { url: `/api/backgrounds/weather-mask/${encodeURIComponent(shownFile)}`, scale: maskScale }
+        : null,
+    [paintedWeather, shownFile, maskScale],
+  );
   return (
     <Suspense fallback={null}>
-      <WeatherEffects weather={weather} timeOfDay={timeOfDay} paused={paused} />
+      <WeatherEffects
+        weather={weather}
+        timeOfDay={timeOfDay}
+        paused={paused}
+        shelter={shelter}
+        paintedWeather={paintedWeather}
+        paintedTime={paintedTime}
+        windowMask={windowMask}
+      />
     </Suspense>
   );
 }
@@ -674,7 +699,7 @@ function ActiveContextLinksPanel({
             <Suspense
               fallback={
                 <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted-foreground)]">
-                  <Loader2 size="0.75rem" className="animate-spin" />
+                  <Spinner size="sm" />
                   {t("chat.toolbar.loadingActiveContext")}
                 </div>
               }
@@ -713,7 +738,7 @@ function RoleplaySummaryPanel({
 function RoleplayDrawerLoading({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 py-3 text-xs text-[var(--muted-foreground)]">
-      <Loader2 size="0.75rem" className="animate-spin" />
+      <Spinner size="sm" />
       {label}
     </div>
   );
@@ -812,7 +837,7 @@ type RoleplaySurfaceProps = {
   isForkingScene?: boolean;
   onOpenScheduleEditor?: ComponentProps<typeof ChatCommonOverlays>["onOpenScheduleEditor"];
   onCloseSettings: (options?: { force?: boolean }) => void;
-  onIllustrate?: (prompt?: string, messageRange?: [string, string]) => void;
+  onIllustrate?: (prompt?: string, messageRange?: [string, string], promptTemplateId?: string) => void;
   onHtml?: (prompt?: string) => void | Promise<void>;
   onRoleplayVideo?: (description?: string) => void | Promise<void>;
   onIllustrateWithAgent?: (agentType: string) => void | Promise<void>;
@@ -972,6 +997,19 @@ export function ChatRoleplaySurface({
   const continuationMessageId = useChatStore((s) => s.continuationStreams.get(activeChatId)?.messageId);
   const inlineStreamingMessageId = regenerateMessageId ?? continuationMessageId ?? null;
   const { t: localizeUi } = useUiTranslation();
+  // One Peek handler per message that keeps its identity, so the memoized rows skip re-rendering when
+  // this surface re-renders (an inline arrow re-rendered every message, e.g. on opening Chat settings).
+  const peekPromptFor = useMemo(() => {
+    const handlers = new Map<string, () => void>();
+    return (messageId: string) => {
+      let handler = handlers.get(messageId);
+      if (!handler) {
+        handler = () => onPeekPrompt(messageId);
+        handlers.set(messageId, handler);
+      }
+      return handler;
+    };
+  }, [onPeekPrompt]);
   const { t } = useTranslation();
   const { data: installedCapabilities = [] } = useInstalledCapabilityPackages();
   const memoryContextStarts = useMemo(() => {
@@ -1237,9 +1275,7 @@ export function ChatRoleplaySurface({
     const timer = window.setInterval(() => {
       if (
         document.hidden ||
-        document.querySelector(
-          '[data-component="Modal"], [data-component="ExpandedTextarea"], [data-macro-modal], textarea:focus, input:focus',
-        )
+        document.querySelector('.mari-modal, [data-component="ExpandedTextarea"], textarea:focus, input:focus')
       )
         return;
       setVnParagraphIndex(currentParagraphIndex + 1);
@@ -1328,6 +1364,7 @@ export function ChatRoleplaySurface({
     vnHistoryOpen,
     vnMediaTarget,
   ]);
+  useChatRowsMeasured(scrollRef);
 
   useEffect(() => {
     initialLoadSettledRef.current = false;
@@ -1823,7 +1860,9 @@ export function ChatRoleplaySurface({
         <CrossfadeBackground url={chatBackground} blurPx={chatBackgroundBlur} />
         <div className="rpg-overlay absolute inset-0" />
         <div className="rpg-vignette pointer-events-none absolute inset-0" />
-        {weatherEffects && <WeatherEffectsConnected paused={weatherEffectsPaused} />}
+        {weatherEffects && (
+          <WeatherEffectsConnected paused={weatherEffectsPaused} backgroundBlurPx={chatBackgroundBlur} />
+        )}
         {visualNovel && !vnHistoryOpen && (
           <div
             ref={setVnMediaTarget}
@@ -2001,11 +2040,7 @@ export function ChatRoleplaySurface({
                       disabled={isFetchingNextPage}
                       className={HISTORY_PAGER_BUTTON_CLASS}
                     >
-                      {isFetchingNextPage ? (
-                        <Loader2 size="0.75rem" className="animate-spin" />
-                      ) : (
-                        <ChevronUp size="0.75rem" />
-                      )}
+                      {isFetchingNextPage ? <Spinner size="sm" /> : <ChevronUp size="0.75rem" />}
                       {localizeUi("ui.chat.chatroleplaysurface.loadMore")}
                     </button>
                   </div>
@@ -2020,7 +2055,7 @@ export function ChatRoleplaySurface({
 
                 {isLoading && (
                   <div className="flex flex-col items-center gap-3 py-12">
-                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-foreground/20 border-t-white/60" />
+                    <Spinner size="lg" className="h-8 w-8 text-white/60" />
                   </div>
                 )}
 
@@ -2059,7 +2094,7 @@ export function ChatRoleplaySurface({
                           onSetActiveSwipe={onSetActiveSwipe}
                           onToggleConversationStart={onToggleConversationStart}
                           onToggleHiddenFromAI={onToggleHiddenFromAI}
-                          onPeekPrompt={() => onPeekPrompt(msg.id)}
+                          onPeekPrompt={peekPromptFor(msg.id)}
                           onBranch={onBranch}
                           onCloneSceneFromHere={onCloneSceneFromHere}
                           isCloneSceneFromHereDisabled={isCloneSceneFromHereDisabled}
@@ -2099,7 +2134,7 @@ export function ChatRoleplaySurface({
                           onSetActiveSwipe={onSetActiveSwipe}
                           onToggleConversationStart={onToggleConversationStart}
                           onToggleHiddenFromAI={onToggleHiddenFromAI}
-                          onPeekPrompt={() => onPeekPrompt(msg.id)}
+                          onPeekPrompt={peekPromptFor(msg.id)}
                           onBranch={onBranch}
                           onCloneSceneFromHere={onCloneSceneFromHere}
                           isCloneSceneFromHereDisabled={isCloneSceneFromHereDisabled}

@@ -15,7 +15,6 @@ import {
   Crosshair,
   Eraser,
   Hand,
-  Loader2,
   Minus,
   Pipette,
   Plus,
@@ -42,6 +41,9 @@ import {
 import { Modal } from "./Modal";
 import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET } from "./neutral-surface-styles";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "./Spinner";
+import { Checkbox } from "./Checkbox";
+import { ColorField } from "./ColorPicker";
 
 interface SpriteWandCleanupEditorProps {
   imageUrl: string;
@@ -334,8 +336,7 @@ function ToggleControl({ label, checked, disabled, onChange, title }: ToggleCont
       className="flex min-w-fit items-center gap-2 whitespace-nowrap rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs font-medium text-[var(--foreground)]"
       title={title}
     >
-      <input
-        type="checkbox"
+      <Checkbox
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
@@ -908,7 +909,7 @@ export function SpriteWandCleanupEditor({
             disabled={loading || applying || !hasChanges}
             className={SHEET_BUTTON_PRIMARY}
           >
-            {applying ? <Loader2 size="0.875rem" className="animate-spin" /> : <Eraser size="0.875rem" />}
+            {applying ? <Spinner size="sm" /> : <Eraser size="0.875rem" />}
             {localizeUi("ui.ui.spritewandcleanupeditor.applyCleanup")}
           </button>
           <button type="button" onClick={onClose} disabled={applying} className={SHEET_BUTTON_QUIET}>
@@ -1126,16 +1127,14 @@ export function SpriteWandCleanupEditor({
                     <span className="shrink-0 whitespace-nowrap font-medium text-[var(--foreground)]">
                       {localizeUi("ui.ui.spritewandcleanupeditor.color")}
                     </span>
-                    <input
-                      type="color"
+                    <ColorField
                       value={brushColor}
-                      onChange={(event) => {
-                        setBrushColor(event.target.value);
+                      onChange={(color) => {
+                        setBrushColor(color);
                         setPickingBrushColor(false);
                       }}
                       disabled={loading || applying}
-                      className="h-7 w-9 cursor-pointer rounded-md border border-[var(--border)] bg-transparent p-0.5 disabled:opacity-45"
-                      aria-label={localizeUi("ui.ui.spritewandcleanupeditor.brushColor")}
+                      label={localizeUi("ui.ui.spritewandcleanupeditor.brushColor")}
                     />
                     <span className="font-mono text-[0.6875rem] uppercase text-[var(--muted-foreground)]">
                       {brushColor}
@@ -1227,7 +1226,7 @@ export function SpriteWandCleanupEditor({
           >
             {loading && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--background)]/60">
-                <Loader2 size="1.5rem" className="animate-spin text-[var(--primary)]" />
+                <Spinner size="lg" className="text-[var(--primary)]" />
               </div>
             )}
             <div

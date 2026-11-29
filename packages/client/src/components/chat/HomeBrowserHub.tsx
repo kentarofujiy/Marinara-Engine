@@ -55,6 +55,7 @@ import { useTranslation } from "react-i18next";
 import { useCoveredSurfaceFlag } from "../../hooks/use-covered-surface-flag";
 import { useAgentConfigs } from "../../hooks/use-agents";
 import { useMatchMedia } from "../../hooks/use-match-media";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { useMariAppearancePack } from "../../hooks/use-mari-appearance-pack";
 import { MARI_ASSET_TIER, mariImgLoading } from "../../lib/mari-work-animations";
 import { MariHold } from "./mari/MariHold";
@@ -82,12 +83,14 @@ import { formatShortcutKey } from "../../lib/keyboard-shortcuts";
 import { executeStateNavigation } from "../../lib/state-navigation";
 import { requestProfessorMariOpen } from "../../lib/professor-mari-open";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { MarinaraWordmark } from "../ui/MarinaraWordmark";
 import { MOBILE_SHELL_MEDIA_QUERY, useUIStore } from "../../stores/ui.store";
 import { startSceneWithPromptPreferences } from "../../lib/scene-generation";
 import { useChatStore } from "../../stores/chat.store";
 import { CapabilityElement } from "../capabilities/CapabilityElement";
 import { Modal } from "../ui/Modal";
 import { SHEET_BUTTON_PRIMARY } from "../ui/neutral-surface-styles";
+import { Select } from "../ui/Select";
 import { ToggleSetting } from "../panels/settings/SettingControls";
 import { HomeAchievements } from "./HomeAchievements";
 import { ChatModeIcon } from "./ChatModeIcon";
@@ -97,6 +100,7 @@ import { HomeNewChatLauncher } from "./HomeNewChatLauncher";
 import { RecentChats } from "./RecentChats";
 import { HomeCharacterLibrary } from "./HomeCharacterLibrary";
 import { capabilityPackageAssetUrl } from "../../lib/capability-package-assets";
+import { avatarPreviewSrc } from "../../lib/avatar-preview";
 
 const HOME_BROWSER_PANEL_ID = "marinara-home-browser-panel";
 // Outside homeBrowserTabId's `marinara-home-tab-` namespace, so no package id can produce them.
@@ -385,21 +389,6 @@ type HomeBrowserHubProps = {
   onOpenCredits: () => void;
 };
 
-function MarinaraWordmark({ className }: { className?: string }) {
-  const { t } = useTranslation();
-  const brandName = t("app.documentTitle");
-  return (
-    <span
-      className={cn(
-        "mari-logo-gradient-text mari-logo-gradient-text--active inline-flex items-baseline font-black tracking-[-0.035em]",
-        className,
-      )}
-    >
-      {brandName}
-    </span>
-  );
-}
-
 function readHomeWidgetOrder(): HomeWidgetId[] {
   if (typeof window === "undefined") return [...DEFAULT_HOME_WIDGET_ORDER];
   try {
@@ -687,27 +676,18 @@ function useHeaderMenuDismiss(
   menuRef: RefObject<HTMLElement | null>,
   triggerRef: RefObject<HTMLElement | null>,
 ) {
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (menuRef.current?.contains(target)) return;
-      if (triggerRef.current?.contains(target)) return;
+  useDismiss(
+    menuRef,
+    open,
+    () => {
+      const focusWasInside = Boolean(menuRef.current?.contains(menuRef.current.ownerDocument.activeElement));
       setOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const focusWasInside = Boolean(menuRef.current?.contains(document.activeElement));
-      setOpen(false);
-      if (focusWasInside) (triggerRef.current ?? document.getElementById(homeBrowserTabId("home")))?.focus();
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [open, setOpen, menuRef, triggerRef]);
+      if (focusWasInside) {
+        (triggerRef.current ?? menuRef.current?.ownerDocument.getElementById(homeBrowserTabId("home")))?.focus();
+      }
+    },
+    { openerRef: triggerRef },
+  );
 }
 
 function MobileBrowserBookmark({
@@ -1106,13 +1086,65 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   useLayoutEffect(() => {
     setFullscreenPackageId((current) => (current === activeBrowserPackageId ? current : null));
   }, [activeBrowserPackageId]);
+  // A package's fullscreen takes the whole screen (the maintainer's, 2026-11-16): the top bar hides
+  // (homeBrowserFullscreen) and the page goes into the browser's own fullscreen where it has one. iPhone Safari offers
+  // that only for video, so there the top bar alone hides. Leaving the browser's fullscreen (Escape, Back) leaves the
+  // package's too; the browser's is left only when this entered it.
+  const setHomeBrowserFullscreen = useUIStore((state) => state.setHomeBrowserFullscreen);
+  const enteredDocumentFullscreen = useRef(false);
   const setBrowserFullscreen = useCallback(
     (active: boolean) => {
       // A retained callback cannot change the presentation of a different active package.
       if (typeof active !== "boolean" || activeBrowserPackageIdRef.current !== activeTab) return;
       setFullscreenPackageId(active ? activeTab : null);
+      // Asked for here, inside the package's own click: a browser allows fullscreen only from a user gesture.
+      const root = document.documentElement;
+      if (active && !document.fullscreenElement && typeof root.requestFullscreen === "function") {
+        enteredDocumentFullscreen.current = true;
+        root
+          .requestFullscreen({ navigationUI: "hide" })
+          // The package may have left its fullscreen while the browser was still granting this one.
+          .then(() => {
+            if (!enteredDocumentFullscreen.current && document.fullscreenElement) void document.exitFullscreen();
+          })
+          .catch(() => {
+            enteredDocumentFullscreen.current = false;
+          });
+      }
     },
     [activeTab],
+  );
+  useLayoutEffect(() => {
+    setHomeBrowserFullscreen(browserFullscreen);
+    return () => setHomeBrowserFullscreen(false);
+  }, [browserFullscreen, setHomeBrowserFullscreen]);
+  useEffect(() => {
+    // However the package's fullscreen ends (its button, another tab, a host error), the browser's ends with it.
+    const leaveDocumentFullscreen = () => {
+      if (!enteredDocumentFullscreen.current) return;
+      enteredDocumentFullscreen.current = false;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    };
+    if (!browserFullscreen) {
+      leaveDocumentFullscreen();
+      return;
+    }
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement || !enteredDocumentFullscreen.current) return;
+      enteredDocumentFullscreen.current = false;
+      setFullscreenPackageId(null);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, [browserFullscreen]);
+  // Home unmounting (the desktop shell does so under every editor) ends the browser's fullscreen too.
+  useEffect(
+    () => () => {
+      if (!enteredDocumentFullscreen.current) return;
+      enteredDocumentFullscreen.current = false;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    },
+    [],
   );
   const [seenNoodleRefreshMarker, setSeenNoodleRefreshMarker] = useState(readSeenNoodleRefreshMarker);
   const [faqOpen, setFaqOpen] = useState(false);
@@ -1299,7 +1331,12 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
     [],
   );
 
-  useHeaderMenuDismiss(mobileBookmarksOpen, setMobileBookmarksOpen, mobileBookmarksRef, mobileBookmarksTriggerRef);
+  useHeaderMenuDismiss(
+    mobileShell && activeTab === "home" && mobileBookmarksOpen,
+    setMobileBookmarksOpen,
+    mobileBookmarksRef,
+    mobileBookmarksTriggerRef,
+  );
   useHeaderMenuDismiss(tabMenuOpen, setTabMenuOpen, tabMenuRef, tabMenuTriggerRef);
 
   // Tabs that do not fit fold into one menu instead of scrolling; Home always stays a tab. Any change to the
@@ -1744,7 +1781,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
   };
   return (
     <div
-      className="mari-chrome-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--background)]"
+      className="mari-chrome-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--marinara-app-background-color,var(--background))]"
       data-component="HomeBrowserHub"
     >
       <div
@@ -2695,7 +2732,7 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                               <span className="absolute inset-[15%] flex items-center justify-center overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--home-module-accent)_12%,var(--secondary))] text-2xl font-black text-[var(--home-module-accent)]">
                                 {characterOfDay.avatarPath ? (
                                   <img
-                                    src={characterOfDay.avatarPath}
+                                    src={avatarPreviewSrc(characterOfDay.avatarPath)}
                                     alt=""
                                     className="h-full w-full rounded-full object-cover"
                                     style={getAvatarCropStyle(characterOfDay.avatarCrop)}
@@ -3094,44 +3131,32 @@ export function HomeBrowserHub({ pageActive, onOpenCredits }: HomeBrowserHubProp
                 className="min-h-24 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 max-sm:text-base"
               />
             </label>
-            <label className="grid gap-1 text-sm">
+            <div className="grid gap-1 text-sm">
               {t("home.widgets.editAccent")}
-              <select
+              <Select<HomeCustomWidget["accent"]>
+                label={t("home.widgets.editAccent")}
                 value={editingCustomWidget.accent}
-                onChange={(event) =>
-                  setEditingCustomWidget({
-                    ...editingCustomWidget,
-                    accent: event.target.value as HomeCustomWidget["accent"],
-                  })
-                }
+                options={(["cyan", "orange", "pink", "violet"] as const).map((accent) => ({
+                  value: accent,
+                  label: t(`home.widgets.accent.${accent}`),
+                }))}
+                onChange={(accent) => setEditingCustomWidget({ ...editingCustomWidget, accent })}
                 className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 max-sm:text-base"
-              >
-                {["cyan", "orange", "pink", "violet"].map((accent) => (
-                  <option key={accent} value={accent}>
-                    {t(`home.widgets.accent.${accent}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1 text-sm">
+              />
+            </div>
+            <div className="grid gap-1 text-sm">
               {t("home.widgets.editIcon")}
-              <select
+              <Select<HomeCustomWidget["icon"]>
+                label={t("home.widgets.editIcon")}
                 value={editingCustomWidget.icon}
-                onChange={(event) =>
-                  setEditingCustomWidget({
-                    ...editingCustomWidget,
-                    icon: event.target.value as HomeCustomWidget["icon"],
-                  })
-                }
+                options={(["sparkles", "note", "heart", "star", "book", "compass"] as const).map((icon) => ({
+                  value: icon,
+                  label: t(`home.widgets.icon.${icon}`),
+                }))}
+                onChange={(icon) => setEditingCustomWidget({ ...editingCustomWidget, icon })}
                 className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 max-sm:text-base"
-              >
-                {["sparkles", "note", "heart", "star", "book", "compass"].map((icon) => (
-                  <option key={icon} value={icon}>
-                    {t(`home.widgets.icon.${icon}`)}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
             {updateCustomWidgetMutation.isError && (
               <p role="alert" className="text-xs text-[var(--destructive)]">
                 {t("home.widgets.editFailed")}

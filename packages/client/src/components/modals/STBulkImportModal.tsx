@@ -1,13 +1,12 @@
 // ──────────────────────────────────────────────
 // Modal: SillyTavern Bulk Import
 // ──────────────────────────────────────────────
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
 import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_SECONDARY } from "../ui/neutral-surface-styles";
 import {
   FolderSearch,
   FolderOpen,
-  Loader2,
   CheckCircle,
   XCircle,
   Users,
@@ -22,11 +21,15 @@ import {
   ArrowLeft,
   Folder,
   Check,
+  Regex,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "../../lib/utils";
 import { api } from "../../lib/api-client";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
+import { describeBulkImportReport, type STBulkImportReport, type STNotBroughtOver } from "../../lib/st-import-report";
+import { Checkbox } from "../ui/Checkbox";
 
 interface Props {
   open: boolean;
@@ -47,10 +50,14 @@ interface ScanResult {
   characters: Array<ScanItemBase & { format: string }>;
   chats: Array<ScanItemBase & { characterName: string; folderName: string }>;
   groupChats: Array<ScanItemBase & { groupName: string; members: string[] }>;
-  presets: Array<ScanItemBase & { isBuiltin?: boolean }>;
+  presets: Array<ScanItemBase & { isBuiltin?: boolean; samplersOnly?: boolean }>;
   lorebooks: ScanItemBase[];
   backgrounds: ScanItemBase[];
   personas: Array<ScanItemBase & { description: string }>;
+  /** Global regex scripts from settings.json. */
+  regexScripts?: Array<ScanItemBase & { index: number }>;
+  /** In the folder with no matching feature here, named so nothing goes quietly. */
+  notBroughtOver?: STNotBroughtOver;
 }
 
 interface ImportResult {
@@ -64,8 +71,17 @@ interface ImportResult {
     lorebooks: number;
     backgrounds: number;
     personas: number;
+    regexScripts?: number;
   };
+  /** Left out because this Engine already had them. */
+  skipped?: { characters: number; chats: number; groupChats: number; personas?: number };
+  /** What came along beyond the counts (Author's Notes, personas, preset settings), and what didn't. */
+  report?: STBulkImportReport;
   errors: string[];
+}
+
+interface ImportJobStatus {
+  job: { id: string; running: boolean; progress: ImportProgress | null; result: ImportResult | null } | null;
 }
 
 interface ImportProgress {
@@ -77,7 +93,8 @@ interface ImportProgress {
 }
 
 type Phase = "input" | "scanning" | "preview" | "importing" | "done";
-type CategoryKey = "characters" | "chats" | "groupChats" | "presets" | "lorebooks" | "backgrounds" | "personas";
+type CategoryKey =
+  "characters" | "chats" | "groupChats" | "presets" | "lorebooks" | "backgrounds" | "personas" | "regexScripts";
 type SelectionState = Record<CategoryKey, string[]>;
 type TagImportMode = "all" | "none" | "existing";
 
@@ -109,7 +126,8 @@ async function readJsonResponse<T>(res: Response): Promise<{ data: T | null; raw
 }
 
 function describeResponseError(res: Response, data: ApiErrorPayload | null, raw: string, fallback: string): string {
-  const status = [res.status, res.statusText].filter(Boolean).join(" ");
+  // The server answers refusals with 200 and success: false, so the status only says something when it failed.
+  const status = res.ok ? "" : [res.status, res.statusText].filter(Boolean).join(" ");
   const detail =
     typeof data?.error === "string" ? data.error : typeof data?.message === "string" ? data.message : raw.trim();
 
@@ -125,6 +143,7 @@ function buildInitialSelection(scan: ScanResult): SelectionState {
     lorebooks: scan.lorebooks.map((item) => item.id),
     backgrounds: scan.backgrounds.map((item) => item.id),
     personas: scan.personas.map((item) => item.id),
+    regexScripts: (scan.regexScripts ?? []).map((item) => item.id),
   };
 }
 
@@ -155,12 +174,15 @@ export function STBulkImportModal({ open, onClose }: Props) {
     lorebooks: [],
     backgrounds: [],
     personas: [],
+    regexScripts: [],
   });
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [error, setError] = useState("");
   const [characterTagImportMode, setCharacterTagImportMode] = useState<TagImportMode>("all");
   const [regexScriptScope, setRegexScriptScope] = useState<"character" | "global">("character");
+  const [skipAlreadyImported, setSkipAlreadyImported] = useState(true);
+  const followingRef = useRef(false);
   const qc = useQueryClient();
 
   const reset = useCallback(() => {
@@ -175,12 +197,14 @@ export function STBulkImportModal({ open, onClose }: Props) {
       lorebooks: [],
       backgrounds: [],
       personas: [],
+      regexScripts: [],
     });
     setImportResult(null);
     setProgress(null);
     setError("");
     setCharacterTagImportMode("all");
     setRegexScriptScope("character");
+    setSkipAlreadyImported(true);
   }, []);
 
   const handleClose = useCallback(() => {
@@ -219,37 +243,49 @@ export function STBulkImportModal({ open, onClose }: Props) {
   const [browserFolders, setBrowserFolders] = useState<string[]>([]);
   const [browserLoading, setBrowserLoading] = useState(false);
 
-  const loadDirectory = useCallback(async (dirPath?: string) => {
-    setBrowserLoading(true);
-    try {
-      const res = await api.raw("/import/list-directory", {
-        method: "POST",
-        body: JSON.stringify({ path: dirPath || "" }),
-      });
-      const { data, raw } = await readJsonResponse<{
-        success: boolean;
-        path?: string;
-        folderToken?: string;
-        folders?: string[];
-        error?: string;
-      }>(res);
-      if (!res.ok || !data?.success || !data.path) {
+  const loadDirectory = useCallback(
+    async (dirPath?: string): Promise<boolean> => {
+      setBrowserLoading(true);
+      try {
+        const res = await api.raw("/import/list-directory", {
+          method: "POST",
+          body: JSON.stringify({ path: dirPath || "" }),
+        });
+        const { data, raw } = await readJsonResponse<{
+          success: boolean;
+          path?: string;
+          folderToken?: string;
+          folders?: string[];
+          error?: string;
+        }>(res);
+        if (!res.ok || !data?.success || !data.path) {
+          // A typed path outside the home folder can't be browsed: open the home folder instead of a dead end.
+          if (dirPath && res.ok && (await loadDirectory(undefined))) {
+            // The typed path is still the one a scan sends, so it must not carry the home folder's token.
+            setFolderToken(null);
+            setError(localizeUi("ui.modals.stbulkimportmodal.browseOpenedHome"));
+            return false;
+          }
+          setBrowserFolders([]);
+          setFolderToken(null);
+          setError(describeResponseError(res, data, raw, "Unable to list directories"));
+          return false;
+        }
+        setBrowserPath(data.path);
+        setFolderToken(data.folderToken ?? null);
+        setBrowserFolders(data.folders ?? []);
+        return true;
+      } catch (err) {
         setBrowserFolders([]);
         setFolderToken(null);
-        setError(describeResponseError(res, data, raw, "Unable to list directories"));
-        return;
+        setError(err instanceof Error ? err.message : "Unable to list directories");
+        return false;
+      } finally {
+        setBrowserLoading(false);
       }
-      setBrowserPath(data.path);
-      setFolderToken(data.folderToken ?? null);
-      setBrowserFolders(data.folders ?? []);
-    } catch (err) {
-      setBrowserFolders([]);
-      setFolderToken(null);
-      setError(err instanceof Error ? err.message : "Unable to list directories");
-    } finally {
-      setBrowserLoading(false);
-    }
-  }, []);
+    },
+    [localizeUi],
+  );
 
   const handleBrowse = useCallback(async () => {
     setPicking(true);
@@ -296,6 +332,61 @@ export function STBulkImportModal({ open, onClose }: Props) {
     });
   }, []);
 
+  // Picks up an import the server is still running when this window lost its progress stream
+  // (closed, reloaded, connection dropped). The old window said "failed" here, and running it
+  // again imported every chat a second time.
+  const followImport = useCallback(async () => {
+    if (followingRef.current) return;
+    followingRef.current = true;
+    setPhase("importing");
+    setError("");
+    try {
+      for (let failures = 0; failures < 30;) {
+        let status: ImportJobStatus;
+        try {
+          status = await api.get<ImportJobStatus>("/import/st-bulk/status");
+          failures = 0;
+        } catch {
+          failures++;
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          continue;
+        }
+        const job = status.job;
+        if (!job) break;
+        if (job.progress) setProgress(job.progress);
+        if (!job.running) {
+          if (job.result) {
+            setImportResult(job.result);
+            setPhase("done");
+            qc.invalidateQueries();
+            return;
+          }
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      setError(localizeUi("ui.modals.stbulkimportmodal.streamClosedEarly"));
+      setPhase("preview");
+    } finally {
+      followingRef.current = false;
+    }
+  }, [qc, localizeUi]);
+
+  // Opening the window while an import runs shows that import instead of a fresh form.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void api
+      .get<ImportJobStatus>("/import/st-bulk/status")
+      .then((status) => {
+        if (!cancelled && status.job?.running) void followImport();
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, followImport]);
+
   const handleImport = useCallback(async () => {
     if (!folderPath.trim()) return;
     setPhase("importing");
@@ -308,10 +399,20 @@ export function STBulkImportModal({ open, onClose }: Props) {
         body: JSON.stringify({
           folderPath: folderPath.trim(),
           folderToken,
-          options: { ...selection, characterTagImportMode, regexScriptScope },
+          options: {
+            ...selection,
+            characterTagImportMode,
+            regexScriptScope,
+            skipAlreadyImported,
+          },
         }),
       });
 
+      if (res.status === 409) {
+        // Already running (another tab, or a run this window lost track of): show that one.
+        void followImport();
+        return;
+      }
       if (!res.ok) {
         const { data, raw } = await readJsonResponse<ApiErrorPayload>(res);
         setError(describeResponseError(res, data, raw, "Import failed"));
@@ -370,18 +471,34 @@ export function STBulkImportModal({ open, onClose }: Props) {
         } catch {
           // Not JSON: the stream closed early.
         }
-        setError(
-          typeof serverError === "string"
-            ? serverError.slice(0, 500)
-            : localizeUi("ui.modals.stbulkimportmodal.streamClosedEarly"),
-        );
-        setPhase("preview");
+        if (typeof serverError === "string") {
+          setError(serverError.slice(0, 500));
+          setPhase("preview");
+        } else {
+          // The stream closed early, but the import runs on the server: keep showing it.
+          void followImport();
+        }
       }
     } catch (err) {
+      if (err instanceof TypeError || (err instanceof DOMException && err.name !== "AbortError")) {
+        // Connection lost mid-stream; the server keeps importing.
+        void followImport();
+        return;
+      }
       setError(err instanceof Error ? `Import failed: ${err.message}` : "Import failed — server error");
       setPhase("preview");
     }
-  }, [characterTagImportMode, regexScriptScope, folderPath, folderToken, qc, selection, localizeUi]);
+  }, [
+    characterTagImportMode,
+    regexScriptScope,
+    folderPath,
+    folderToken,
+    qc,
+    selection,
+    localizeUi,
+    skipAlreadyImported,
+    followImport,
+  ]);
 
   const hasAnySelected = Object.values(selection).some((ids) => ids.length > 0);
   const builtinPresetCount = scanResult?.presets.filter((item) => item.isBuiltin).length ?? 0;
@@ -400,11 +517,7 @@ export function STBulkImportModal({ open, onClose }: Props) {
             disabled={!folderPath.trim() || phase === "scanning"}
             className={SHEET_BUTTON_PRIMARY}
           >
-            {phase === "scanning" ? (
-              <Loader2 size="0.875rem" className="animate-spin" />
-            ) : (
-              <FolderSearch size="0.875rem" />
-            )}
+            {phase === "scanning" ? <Spinner size="sm" /> : <FolderSearch size="0.875rem" />}
             {phase === "scanning"
               ? localizeUi("ui.modals.stbulkimportmodal.scanning")
               : localizeUi("ui.modals.stbulkimportmodal.scanFolder")}
@@ -458,7 +571,7 @@ export function STBulkImportModal({ open, onClose }: Props) {
                   className="flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-medium max-sm:min-h-11 max-sm:text-sm transition-all hover:bg-[var(--secondary)] active:scale-95 disabled:opacity-50"
                   title={localizeUi("ui.modals.stbulkimportmodal.browseForFolder")}
                 >
-                  {picking ? <Loader2 size="0.875rem" className="animate-spin" /> : <FolderOpen size="0.875rem" />}
+                  {picking ? <Spinner size="sm" /> : <FolderOpen size="0.875rem" />}
                   {localizeUi("ui.modals.stbulkimportmodal.browse")}
                 </button>
               </div>
@@ -496,7 +609,7 @@ export function STBulkImportModal({ open, onClose }: Props) {
                 <div className="max-h-48 overflow-y-auto p-1">
                   {browserLoading ? (
                     <div className="flex items-center justify-center py-4">
-                      <Loader2 size="0.875rem" className="animate-spin text-[var(--muted-foreground)]" />
+                      <Spinner size="sm" className="text-[var(--muted-foreground)]" />
                     </div>
                   ) : browserFolders.length === 0 ? (
                     <p className="py-3 text-center text-[0.625rem] max-sm:text-[13px] text-[var(--muted-foreground)]">
@@ -749,6 +862,12 @@ export function STBulkImportModal({ open, onClose }: Props) {
                       {item.isBuiltin
                         ? localizeUi("ui.modals.stbulkimportmodal.detectedBuiltInPreset")
                         : localizeUi("ui.modals.stbulkimportmodal.customOrUserPreset")}
+                      {item.samplersOnly ? (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          {localizeUi("ui.modals.stbulkimportmodal.samplersOnly")}
+                        </>
+                      ) : null}
                       {modifiedDetail(modified)}
                     </span>
                   );
@@ -832,13 +951,33 @@ export function STBulkImportModal({ open, onClose }: Props) {
                   );
                 }}
               />
+
+              <SelectableImportCategory
+                icon={<Regex size="0.875rem" />}
+                label={localizeUi("ui.modals.stbulkimportmodal.regexScripts")}
+                items={scanResult.regexScripts ?? []}
+                selectedIds={selection.regexScripts}
+                onToggleItem={(itemId, checked) => toggleCategoryItem("regexScripts", itemId, checked)}
+                onSelectAll={() =>
+                  updateCategorySelection(
+                    "regexScripts",
+                    (scanResult.regexScripts ?? []).map((item) => item.id),
+                  )
+                }
+                onSelectNone={() => updateCategorySelection("regexScripts", [])}
+                renderDetails={() => <span>{localizeUi("ui.modals.stbulkimportmodal.regexScriptsDetail")}</span>}
+              />
+
+              <NotBroughtOver counts={scanResult.notBroughtOver} />
             </div>
+
+            <SkipAlreadyImportedCheck value={skipAlreadyImported} onChange={setSkipAlreadyImported} />
           </>
         )}
 
         {phase === "importing" && (
           <div className="flex flex-col items-center gap-4 py-6">
-            <Loader2 size="2rem" className="animate-spin text-[var(--primary)]" />
+            <Spinner size="lg" className="text-[var(--primary)] h-[2rem] w-[2rem]" />
             <p className="text-sm font-medium">{localizeUi("ui.modals.stbulkimportmodal.importingYourData")}</p>
             {progress ? (
               <div className="flex w-full flex-col gap-2">
@@ -936,6 +1075,16 @@ export function STBulkImportModal({ open, onClose }: Props) {
               </span>
             </div>
 
+            {importResult.success &&
+              importResult.skipped &&
+              importResult.skipped.characters + importResult.skipped.chats + importResult.skipped.groupChats > 0 && (
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  {localizeUi("ui.modals.stbulkimportmodal.skippedAlreadyImported", {
+                    characters: importResult.skipped.characters,
+                    chats: importResult.skipped.chats + importResult.skipped.groupChats,
+                  })}
+                </p>
+              )}
             {importResult.success && (
               <div className="grid grid-cols-2 gap-2">
                 <StatCard
@@ -973,7 +1122,22 @@ export function STBulkImportModal({ open, onClose }: Props) {
                   label={localizeUi("navigation.topbar.personas")}
                   count={importResult.imported.personas}
                 />
+                <StatCard
+                  icon={<Regex size="0.875rem" />}
+                  label={localizeUi("ui.modals.stbulkimportmodal.regexScripts")}
+                  count={importResult.imported.regexScripts ?? 0}
+                />
               </div>
+            )}
+
+            {importResult.success ? <NotBroughtOver counts={importResult.report?.notBroughtOver} /> : null}
+
+            {importResult.success && describeBulkImportReport(importResult.report, localizeUi).length > 0 && (
+              <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-[var(--muted-foreground)]">
+                {describeBulkImportReport(importResult.report, localizeUi).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
             )}
 
             {importResult.errors.length > 0 && (
@@ -1084,8 +1248,7 @@ function SelectableImportCategory<T extends ScanItemBase>({
                   checked && "bg-[var(--primary)]/6",
                 )}
               >
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={checked}
                   onChange={(e) => onToggleItem(item.id, e.target.checked)}
                   className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--primary)]"
@@ -1128,6 +1291,65 @@ function StatCard({ icon, label, count }: { icon: React.ReactNode; label: string
         <span className="text-sm font-bold">{count}</span>
         <span className="text-[0.625rem] max-sm:text-[13px] text-[var(--muted-foreground)]">{label}</span>
       </div>
+    </div>
+  );
+}
+
+/** What the folder holds that Marinara has no feature for: counted and named, never dropped quietly. */
+function NotBroughtOver({ counts }: { counts?: STNotBroughtOver }) {
+  const { t: localizeUi } = useUiTranslation();
+  if (!counts) return null;
+  const rows = (
+    [
+      ["ui.modals.stbulkimportmodal.quickReplySets", counts.quickReplies],
+      ["ui.modals.stbulkimportmodal.instructTemplates", counts.instruct],
+      ["ui.modals.stbulkimportmodal.contextTemplates", counts.context],
+      ["ui.modals.stbulkimportmodal.systemPrompts", counts.systemPrompts],
+    ] as const
+  ).filter(([, count]) => count > 0);
+  if (rows.length === 0) return null;
+  return (
+    <div
+      className="rounded-lg p-2.5 text-xs ring-1 ring-[var(--border)]/70"
+      data-mari-part="st-import-not-brought-over"
+    >
+      <div className="font-medium">{localizeUi("ui.modals.stbulkimportmodal.notBroughtOver")}</div>
+      <p className="mt-0.5 text-[var(--muted-foreground)]">
+        {localizeUi("ui.modals.stbulkimportmodal.notBroughtOverHint")}
+      </p>
+      <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[var(--muted-foreground)]">
+        {rows.map(([labelKey, count]) => (
+          <span key={labelKey}>
+            {localizeUi(labelKey)} <span className="tabular-nums text-[var(--foreground)]">{count}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** "Skip what's already here" on the scan results. */
+function SkipAlreadyImportedCheck({ value, onChange }: { value: boolean; onChange: (next: boolean) => void }) {
+  const { t: localizeUi } = useUiTranslation();
+  const box = (
+    <label className="inline-flex cursor-pointer items-center gap-2">
+      <input
+        type="checkbox"
+        checked={value}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 shrink-0 accent-[var(--primary)]"
+      />
+      {localizeUi("ui.modals.stbulkimportmodal.skipAlreadyImported")}
+    </label>
+  );
+  const hint = localizeUi("ui.modals.stbulkimportmodal.skipAlreadyImportedHint");
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--secondary)]/40 p-3 text-xs">
+      <div className="mb-2 font-semibold text-[var(--foreground)]">
+        {localizeUi("ui.modals.stbulkimportmodal.alreadyImported")}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">{box}</div>
+      <p className="mt-2 text-[var(--muted-foreground)]">{hint}</p>
     </div>
   );
 }

@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { parseGreeting, parseGreetings } from "../../../packages/client/src/lib/character-greetings";
+import {
+  greetingBody,
+  parseGreeting,
+  parseGreetings,
+  setGreetingHeader,
+  splitGreetingHeader,
+} from "../../../packages/client/src/lib/character-greetings";
 
 // Tagged greeting: leading [..] groups are tags, the first line is the title.
 assert.deepEqual(parseGreeting("[Ep4][Drago][medium] Foot talk\nDrago asked about the new shoes."), {
@@ -54,4 +60,54 @@ assert.deepEqual(
   ],
 );
 
+// Cards that repeat the header as the first body line: the preview and the opened body skip it.
+const repeated = "**Rooftop**\n**Rooftop**\nThe door sticks.";
+assert.equal(parseGreeting(repeated).preview, "The door sticks.");
+assert.equal(greetingBody(repeated), "The door sticks.");
+assert.equal(greetingBody("[Ep2] Rooftop\nThe door sticks."), "The door sticks.");
+// Without tags on the card, a bracket line is story text, so the body keeps it.
+assert.equal(greetingBody("[OOC] Be kind.\nHi.", false), "[OOC] Be kind.\nHi.");
+
+// A tagged header line still matches its repeat once the tags are set aside.
+assert.equal(parseGreeting("[Ep2] **Rooftop**\nRooftop\nThe door sticks.").preview, "The door sticks.");
+
 console.log("greeting-tags regression passed");
+
+// A header sharing its line with the text keeps that text in the opened body.
+assert.equal(greetingBody("[Ep4] Foot talk goes on."), "Foot talk goes on.");
+// A body that begins with the title word keeps it unless the title is a whole line.
+assert.equal(parseGreeting("**Drago**\nDrago asked about the new shoes.").preview, "Drago asked about the new shoes.");
+assert.equal(greetingBody("**Drago**\nDrago asked about the new shoes."), "Drago asked about the new shoes.");
+assert.equal(greetingBody("[Ep2] Rooftop. The door sticks.\nIt is late."), "The door sticks.\nIt is late.");
+// A repeated title line collapses whatever markup, quotes or parentheses wrap it.
+assert.equal(parseGreeting('("Car wash")\nCar wash\nThe soap is cold.').preview, "The soap is cold.");
+assert.equal(greetingBody('**"Car wash"**\nCar wash\nThe soap is cold.'), "The soap is cold.");
+assert.equal(greetingBody('[Ep2] **"Suzie"**\nSuzie\nHi.'), "Hi.");
+assert.equal(greetingBody("(Rooftop)\nRooftop\nThe door sticks."), "The door sticks.");
+assert.equal(greetingBody("[Ep2] (Rooftop)\nRooftop\nThe door sticks."), "The door sticks.");
+
+// Editor header fields: parts join back to the exact text, and a write keeps the author's form.
+for (const text of [
+  "[Ep2][hot] (Rooftop)\nThe door sticks.",
+  "  **Car wash**\n*Suzie waves.*",
+  "Plain one.",
+  "[a]\n\nBody",
+]) {
+  const header = splitGreetingHeader(text);
+  assert.equal(header.tagText + header.titleText + header.rest, text);
+}
+assert.deepEqual(splitGreetingHeader("[Ep2][hot] (Rooftop)\nThe door sticks.").tags, ["Ep2", "hot"]);
+assert.equal(splitGreetingHeader("[Ep2][hot] (Rooftop)\nThe door sticks.").title, "Rooftop");
+assert.equal(
+  setGreetingHeader("[Ep2][hot] (Rooftop)\nThe door sticks.", ["Ep3"], "Roof"),
+  "[Ep3] (Roof)\nThe door sticks.",
+);
+assert.equal(setGreetingHeader("[a]\n**T**\nBody", [], "T"), "**T**\nBody");
+assert.equal(setGreetingHeader("Plain one.", ["cosy"], ""), "[cosy] Plain one.");
+assert.equal(setGreetingHeader("Plain one.", [], "Morning"), "**Morning**\nPlain one.");
+assert.equal(setGreetingHeader("[x] **Old**\nBody", ["x"], ""), "[x] Body");
+assert.equal(setGreetingHeader("**$1 deal**\nBody", [], "$& off"), "**$& off**\nBody");
+assert.equal(splitGreetingHeader("(Old)\r\nBody").title, "Old");
+assert.equal(setGreetingHeader("(Old)\r\nBody", [], "New"), "(New)\r\nBody");
+assert.equal(splitGreetingHeader("[OOC] Be kind.", false).tagText, "");
+assert.equal(setGreetingHeader("[OOC] Be kind.", [], "Rules", false), "**Rules**\n[OOC] Be kind.");

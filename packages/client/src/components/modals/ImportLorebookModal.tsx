@@ -4,11 +4,14 @@
 import { useState, useRef } from "react";
 import { createDecisionImportTracker } from "../../lib/decision-import-notice";
 import { Modal } from "../ui/Modal";
+import { lorebookKeys } from "../../hooks/use-lorebooks";
 import { SHEET_BUTTON_SECONDARY } from "../ui/neutral-surface-styles";
-import { Download, FileJson, CheckCircle, XCircle, Loader2 } from "lucide-react";
+import { Download, FileJson, CheckCircle, XCircle } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api-client";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { Spinner } from "../ui/Spinner";
+import { describeLorebookImport, type LorebookImportNote } from "../../lib/st-import-report";
 
 interface Props {
   open: boolean;
@@ -56,11 +59,20 @@ export function ImportLorebookModal({ open, onClose }: Props) {
               },
             };
 
-        const data = await api.post<{ success: boolean; error?: string }>(endpoint, payload);
+        const data = await api.post<{
+          success: boolean;
+          error?: string;
+          entriesImported?: number;
+          notes?: LorebookImportNote[];
+        }>(endpoint, payload);
+        // How many entries came in, and any SillyTavern placement moved to the closest one here.
+        const lines = data.success ? describeLorebookImport(data, localizeUi) : [];
         nextResults.push({
           filename: file.name,
           success: data.success,
-          message: data.success ? "Imported lorebook" : (data.error ?? "Import failed"),
+          message: data.success
+            ? lines.join(" ") || localizeUi("ui.modals.importlorebook.imported")
+            : (data.error ?? "Import failed"),
         });
       } catch (error) {
         nextResults.push({
@@ -75,7 +87,7 @@ export function ImportLorebookModal({ open, onClose }: Props) {
     decisionImports.notify(nextResults, localizeUi);
     setStatus("done");
     if (nextResults.some((result) => result.success)) {
-      qc.invalidateQueries({ queryKey: ["lorebooks"] });
+      qc.invalidateQueries({ queryKey: lorebookKeys.all });
     }
   };
 
@@ -149,7 +161,7 @@ export function ImportLorebookModal({ open, onClose }: Props) {
 
         {status === "loading" && (
           <div className="flex items-center gap-2 rounded-lg bg-[var(--secondary)] p-3 text-xs">
-            <Loader2 size="0.875rem" className="animate-spin text-[var(--primary)]" />{" "}
+            <Spinner size="sm" className="text-[var(--primary)]" />{" "}
             {localizeUi("ui.modals.importconnectionmodal.importing")}
           </div>
         )}

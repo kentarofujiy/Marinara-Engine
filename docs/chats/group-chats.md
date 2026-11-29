@@ -79,6 +79,11 @@ Use the **Trigger Response** picker to choose a speaker. On a computer it is a b
 
 - **Add Turn To Prompt** is on by default. It adds a short instruction naming which character should reply.
 - **Name Prefix History** (Roleplay only) is off by default. It changes how past messages are labeled with speaker names. Leave it off unless a character keeps mixing up who said what.
+- **Others' Public Faces** (Roleplay only) is off by default. Each character gets only its own character card, so it knows the others only from the chat. Turn this on to add the other active characters' **Public Face** text to each character's turn: what anyone in the scene could know about them, without their secrets. Characters with an empty Public Face, and inactive characters, are left out. To write one, see [Card tab](../characters/creating-and-editing-characters.md#card-tab).
+
+In Roleplay Individual mode, each character's turn sends only its own character card, with its Example Dialogue, Depth Prompt, and Post-History Instructions. The lorebook entries that apply to that character, the Author's Note, and preset sections stay whole, even when they describe another character, so use them for what every character should know. To give the characters another member's card, put that member's card ID macro in a preset section. This needs a chat with a prompt preset. See [Reference another card by its ID](../prompts/macros.md#reference-another-card-by-its-id).
+
+In Conversation Individual mode, each turn also leaves out text marked as another character's, such as a lorebook entry wrapped in `<Bob>` tags, and copies of another character's card text.
 
 ### Scenario Override (Roleplay)
 
@@ -98,6 +103,7 @@ Turn on **Character Exchanges** in **Chat Settings → Autonomous Messaging** to
 | **Response Order** | Individual | Sequential |
 | **Add Turn To Prompt** | Individual | On |
 | **Name Prefix History** | Roleplay, Individual | Off |
+| **Others' Public Faces** | Roleplay, Individual | Off |
 | **Scenario Override** | Roleplay | Empty |
 | **Character Exchanges** | Conversation, Autonomous Messaging | Off |
 

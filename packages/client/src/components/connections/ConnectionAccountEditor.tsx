@@ -2,11 +2,13 @@
 // ConnectionAccountEditor — picture, name, address, key, models and shared limits for one Connection
 // ──────────────────────────────────────────────
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Camera, ChevronRight, Loader2, Trash2, Wifi } from "lucide-react";
+import { Camera, ChevronRight, Trash2, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   isChatProvider,
+  isLocalServerAddress,
+  LOCAL_SERVER_DEFAULT_PARALLEL,
   type ConnectionAccountState,
   type UpdateConnectionAccountInput,
 } from "@marinara-engine/shared";
@@ -43,6 +45,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { ConnectionUsageSection, SECTION_HEADING_CLASS } from "./ConnectionBalance";
 import { starAnchorOf } from "../../hooks/use-model-star";
 import { useVoiceRowId } from "../../hooks/use-tts";
+import { Spinner } from "../ui/Spinner";
 
 type Draft = {
   name: string;
@@ -310,6 +313,11 @@ export function ConnectionAccountEditor({
   const openModel = (id: string) => void leaveFor(() => openConnectionDetail(id));
   const addModel = () => void leaveFor(() => openAddModels({ accountId }));
 
+  // A server on this computer or the home network, or one marked self-hosted, gets one request at a
+  // time in task order unless "Parallel requests" says otherwise (server: syncAccountBudget).
+  const selfHosted =
+    !!account?.treatAsLocalEndpoint ||
+    (account?.provider === "custom" && isLocalServerAddress(draft?.baseUrl ?? account?.baseUrl));
   const capInput = (key: "maxRequestsPerMinute" | "maxParallelJobs", max: number, text: string) => (
     <label className="block min-w-0">
       <span className={labelClass}>{text}</span>
@@ -320,7 +328,11 @@ export function ConnectionAccountEditor({
         max={max}
         value={draft?.[key] ?? ""}
         onChange={(event) => set(key, event.target.value)}
-        placeholder={t("connections.accounts.editor.noLimit")}
+        placeholder={
+          key === "maxParallelJobs" && selfHosted
+            ? String(LOCAL_SERVER_DEFAULT_PARALLEL)
+            : t("connections.accounts.editor.noLimit")
+        }
         className={fieldClass}
       />
     </label>
@@ -431,7 +443,7 @@ export function ConnectionAccountEditor({
               disabled={!dirty || update.isPending}
               className={SHEET_BUTTON_PRIMARY}
             >
-              {update.isPending && <Loader2 size="0.75rem" className="animate-spin" />}
+              {update.isPending && <Spinner size="sm" />}
               {t("connections.accounts.editor.save")}
             </button>
             <button
@@ -460,7 +472,7 @@ export function ConnectionAccountEditor({
     >
       {!account || !draft ? (
         <p className="text-xs text-[var(--muted-foreground)]">
-          {isLoading ? <Loader2 size="0.875rem" className="animate-spin" /> : t("connections.accounts.editor.notFound")}
+          {isLoading ? <Spinner size="sm" /> : t("connections.accounts.editor.notFound")}
         </p>
       ) : (
         <div className="flex flex-col gap-4">
@@ -521,7 +533,7 @@ export function ConnectionAccountEditor({
                 disabled={!testRow || test.isPending}
                 className="mari-chrome-control px-3"
               >
-                {test.isPending ? <Loader2 size="0.75rem" className="animate-spin" /> : <Wifi size="0.75rem" />}
+                {test.isPending ? <Spinner size="sm" /> : <Wifi size="0.75rem" />}
                 {t("connections.accounts.editor.test")}
               </button>
               <p
@@ -565,7 +577,7 @@ export function ConnectionAccountEditor({
                   tile={<ModelTile row={row} account={account} />}
                   title={row.name?.trim() || row.model}
                   tooltip={row.model && row.model !== row.name ? [row.name, row.model].join("\n") : row.name}
-                  subtitle={modelSubtitle(row, upstream)}
+                  subtitle={modelSubtitle(row, upstream, !!account?.loadedModel)}
                   kind={modelKindOf(row.provider)}
                   roles={rolesOf(row)}
                   customized={isChatProvider(row.provider) && !!row.ownSettings}
@@ -640,6 +652,11 @@ export function ConnectionAccountEditor({
                   {capInput("maxRequestsPerMinute", 600, t("connections.accounts.editor.maxRequestsPerMinute"))}
                   {capInput("maxParallelJobs", 16, t("connections.accounts.editor.maxParallelJobs"))}
                 </div>
+                {selfHosted && (
+                  <p className="text-[0.6875rem] text-[var(--muted-foreground)] max-sm:text-[13px]">
+                    {t("connections.accounts.editor.selfHostedOrder")}
+                  </p>
+                )}
               </section>
             </SmoothFolderContent>
           </div>

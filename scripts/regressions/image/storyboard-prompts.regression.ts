@@ -308,9 +308,19 @@ const cases: RegressionCase[] = [
       // retain their independent setting when Storyboard owns foreground art.
       assert.match(
         generateRouteSource,
-        /if \(!commandTarget && automaticBackgroundsEnabled && illustratorBackgroundAgent\)/u,
+        /!commandTarget &&\s*\(automaticBackgroundsEnabled \|\| weatherVersionsEnabled \|\| timeVersionsEnabled\) &&\s*illustratorBackgroundAgent/u,
       );
-      assert.match(generateRouteSource, /if \(!storyboardSuppressesForeground && shouldGenerate && imagePrompt\)/u);
+      // The automatic backgrounds setting itself is unchanged: it comes from its own setting, never from
+      // Storyboard, and a new place still needs it (weather and time versions only repaint the place shown).
+      assert.match(
+        generateRouteSource,
+        /const automaticBackgroundsEnabled = illustratorBackgroundGenerationEnabled\(chatMode, chatMeta\);/u,
+      );
+      assert.match(generateRouteSource, /if \(\s*!automaticBackgroundsEnabled \|\|\s*pinnedHere \|\|/u);
+      assert.match(
+        generateRouteSource,
+        /if \(!storyboardSuppressesForeground && shouldGenerate && imagePrompt(?: && !alreadyShown)?\)/u,
+      );
     },
   },
   {
@@ -523,6 +533,25 @@ const cases: RegressionCase[] = [
         new URL("../../../packages/client/src/features/chat-settings/ChatSettingsDrawer.tsx", import.meta.url),
         "utf8",
       );
+      const roleplayAgentsSource = ["RoleplayAgentsSection.tsx", "GameAgentsSection.tsx", "agents-section-parts.tsx"]
+        .map((name) =>
+          readFileSync(
+            new URL(`../../../packages/client/src/features/chat-settings/agents/${name}`, import.meta.url),
+            "utf8",
+          ),
+        )
+        .join("\n");
+      const agentRenderersSource = readFileSync(
+        new URL(
+          "../../../packages/client/src/features/chat-settings/agents/agent-settings-renderers.tsx",
+          import.meta.url,
+        ),
+        "utf8",
+      );
+      const chatAgentsSource = readFileSync(
+        new URL("../../../packages/client/src/features/chat-settings/agents/use-chat-agents.ts", import.meta.url),
+        "utf8",
+      );
       const settingsOrderSource = readFileSync(
         new URL("../../../packages/client/src/lib/agent-settings-order.ts", import.meta.url),
         "utf8",
@@ -532,7 +561,10 @@ const cases: RegressionCase[] = [
         "utf8",
       ).replace(/\r\n/gu, "\n");
       const storyboardChatSettingsSource = readFileSync(
-        new URL("../../../packages/client/src/features/chat-settings/StoryboardChatSettingsPanel.tsx", import.meta.url),
+        new URL(
+          "../../../packages/client/src/features/chat-settings/agents/StoryboardChatSettingsPanel.tsx",
+          import.meta.url,
+        ),
         "utf8",
       );
       const setupSource = readFileSync(
@@ -564,43 +596,45 @@ const cases: RegressionCase[] = [
       )?.[1];
       assert.equal(Number(storyboardOrderOffset), 0.5, "Storyboard settings should sort directly after Illustrator");
 
-      const roleplayMenuLinksStart = drawerSource.indexOf("const roleplayAgentMenuLinks = useMemo(() => {");
-      const roleplayMenuLinksEnd = drawerSource.indexOf("\n  }, [", roleplayMenuLinksStart);
+      const roleplayMenuLinksStart = chatAgentsSource.indexOf("const roleplayAgentMenuLinks = useMemo(() => {");
+      const roleplayMenuLinksEnd = chatAgentsSource.indexOf("\n  }, [", roleplayMenuLinksStart);
       assert.notEqual(roleplayMenuLinksStart, -1, "Roleplay agent quick links should be defined");
       assert.notEqual(roleplayMenuLinksEnd, -1, "Roleplay agent quick links should have a bounded source block");
-      const roleplayMenuLinksSource = drawerSource.slice(roleplayMenuLinksStart, roleplayMenuLinksEnd);
+      const roleplayMenuLinksSource = chatAgentsSource.slice(roleplayMenuLinksStart, roleplayMenuLinksEnd);
       assert.match(
         roleplayMenuLinksSource,
         /addLink\(ltmPackage\.id, metadata\.enableAgents === true && activeAgentIds\.includes\(ltmPackage\.id\), ltmAgent\.name\)/u,
         "Active Long-Term Memory should have a Roleplay agent menu link",
       );
 
-      const activeAgentOrderStart = drawerSource.indexOf("const activeInCat = catAgents");
-      const activeAgentMenuStart = drawerSource.indexOf("activeInCat.map((agent) => {");
-      const activeAgentMenuEnd = drawerSource.indexOf("{/* Available agents to add */}", activeAgentMenuStart);
+      const activeAgentOrderStart = roleplayAgentsSource.indexOf("const activeInCat = catAgents");
+      const activeAgentMenuStart = roleplayAgentsSource.indexOf("activeInCat.map((agent) => {");
+      const activeAgentMenuEnd = roleplayAgentsSource.indexOf("{/* Available agents to add */}", activeAgentMenuStart);
       assert.notEqual(activeAgentOrderStart, -1, "Active Roleplay agents should have an explicit order");
       assert.notEqual(activeAgentMenuStart, -1, "Active Roleplay agent menu items should be rendered");
       assert.notEqual(activeAgentMenuEnd, -1, "Active Roleplay agent menu source should be bounded");
-      const activeAgentOrderSource = drawerSource.slice(activeAgentOrderStart, activeAgentMenuStart);
+      const activeAgentOrderSource = roleplayAgentsSource.slice(activeAgentOrderStart, activeAgentMenuStart);
       assert.match(
         activeAgentOrderSource,
         /\.sort\([\s\S]*getRoleplayAgentSettingsOrder\(a\.id\)\s*-\s*getRoleplayAgentSettingsOrder\(b\.id\)/u,
         "Active Roleplay agent settings should use the same order as their quick links",
       );
-      const activeAgentMenuSource = drawerSource.slice(activeAgentMenuStart, activeAgentMenuEnd);
+      const activeAgentMenuSource = roleplayAgentsSource.slice(activeAgentMenuStart, activeAgentMenuEnd);
       assert.match(
-        drawerSource,
+        agentRenderersSource,
         /const renderStandaloneRoleplayAgentSettingsCard[\s\S]*?<AgentSettingsCard[\s\S]*?id=\{getAgentSettingsMenuId\(chat\.id, agent\.id\)\}/u,
         "Standalone Roleplay agents such as Long-Term Memory must expose the menu link target",
       );
-      const standaloneAgentRendererStart = drawerSource.indexOf("const renderStandaloneRoleplayAgentSettingsCard =");
-      const standaloneAgentRendererEnd = drawerSource.indexOf(
-        "const updateAgentPromptTemplateSelection =",
+      const standaloneAgentRendererStart = agentRenderersSource.indexOf(
+        "const renderStandaloneRoleplayAgentSettingsCard =",
+      );
+      const standaloneAgentRendererEnd = agentRenderersSource.indexOf(
+        "const renderAgentPromptTemplateSelect =",
         standaloneAgentRendererStart,
       );
       assert.notEqual(standaloneAgentRendererStart, -1, "Standalone Roleplay agent settings should be rendered");
       assert.notEqual(standaloneAgentRendererEnd, -1, "Standalone Roleplay agent settings should be bounded");
-      const standaloneAgentRendererSource = drawerSource.slice(
+      const standaloneAgentRendererSource = agentRenderersSource.slice(
         standaloneAgentRendererStart,
         standaloneAgentRendererEnd,
       );
@@ -658,8 +692,10 @@ const cases: RegressionCase[] = [
       assert.equal(listPromptOverrideKeys().includes("game.storyboardIllustrationDirector"), false);
       assert.equal(listPromptOverrideKeys().includes("game.storyboardAnimationDirector"), false);
       assert.doesNotMatch(settingsSource, /game\.storyboardIllustrationDirector|game\.storyboardAnimationDirector/u);
-      assert.doesNotMatch(drawerSource, /gameStoryboard/u);
-      assert.match(drawerSource, /lazy\(\(\) =>\s*import\("\.\/StoryboardChatSettingsPanel"\)/u);
+      for (const source of [drawerSource, roleplayAgentsSource, agentRenderersSource, chatAgentsSource]) {
+        assert.doesNotMatch(source, /gameStoryboard/u);
+      }
+      assert.match(agentRenderersSource, /lazy\(\(\) =>\s*import\("\.\/StoryboardChatSettingsPanel"\)/u);
       assert.match(
         roleplayMenuLinksSource,
         /addLink\(STORYBOARD_AGENT_ID, activeAgentIds\.includes\(STORYBOARD_AGENT_ID\), storyboardAgent\.name\)/u,
@@ -730,7 +766,7 @@ const cases: RegressionCase[] = [
         storyboardChatSettingsSource,
         /gameStoryboard(?:Prompt|Image|Video)ConnectionId|gameStoryboard(?:IncludeCharacterAppearance|UseAvatarReferences)/u,
       );
-      assert.match(drawerSource, /<StoryboardChatSettingsPanel[\s\S]*?<\/Suspense>\s*<\/AgentSettingsCard>/u);
+      assert.match(roleplayAgentsSource, /<StoryboardChatSettingsPanel[\s\S]*?<\/Suspense>\s*<\/AgentSettingsCard>/u);
       assert.doesNotMatch(setupSource, /setEnableStoryboard|setStoryboardKeyframeCount/u);
       assert.match(setupSource, /setGamePresentation/u);
       assert.match(
@@ -807,7 +843,7 @@ const cases: RegressionCase[] = [
       );
 
       const setupIndex = activeEditorSource.indexOf("<StoryboardSetupSection");
-      const workflowTabsIndex = activeEditorSource.indexOf('role="tablist"');
+      const workflowTabsIndex = activeEditorSource.indexOf("<Tabs");
       const roleplayWorkflowStart = activeEditorSource.indexOf("data-storyboard-active-roleplay");
       const gameWorkflowStart = activeEditorSource.indexOf("data-storyboard-active-game");
       assert.ok(
@@ -819,7 +855,7 @@ const cases: RegressionCase[] = [
         "Roleplay and Game Mode should be distinct navigable workflows",
       );
       assert.match(activeEditorSource, /role="tabpanel"/u);
-      assert.match(activeEditorSource, /aria-controls="storyboard-active-flow"/u);
+      assert.match(activeEditorSource, /idPrefix="storyboard-workflow"/u);
       const roleplayWorkflowSource = activeEditorSource.slice(roleplayWorkflowStart, gameWorkflowStart);
       const gameWorkflowSource = activeEditorSource.slice(gameWorkflowStart);
       assert.ok(
@@ -1593,7 +1629,10 @@ const cases: RegressionCase[] = [
         "utf8",
       );
       const storyboardChatSettingsSource = readFileSync(
-        new URL("../../../packages/client/src/features/chat-settings/StoryboardChatSettingsPanel.tsx", import.meta.url),
+        new URL(
+          "../../../packages/client/src/features/chat-settings/agents/StoryboardChatSettingsPanel.tsx",
+          import.meta.url,
+        ),
         "utf8",
       );
       const roleplaySettingsStart = storyboardChatSettingsSource.indexOf(
@@ -1609,6 +1648,19 @@ const cases: RegressionCase[] = [
         new URL("../../../packages/server/src/routes/game.routes.ts", import.meta.url),
         "utf8",
       );
+      for (const path of [
+        "agents/RoleplayAgentsSection.tsx",
+        "agents/GameAgentsSection.tsx",
+        "agents/agents-section-parts.tsx",
+        "agents/agent-settings-renderers.tsx",
+        "agents/use-chat-agents.ts",
+      ]) {
+        assert.doesNotMatch(
+          readFileSync(new URL(`../../../packages/client/src/features/chat-settings/${path}`, import.meta.url), "utf8"),
+          /gameStoryboard/u,
+          `${path} leaves Game Storyboard settings to the Storyboard panel`,
+        );
+      }
       assert.doesNotMatch(chatSettingsSource, /gameStoryboard/u);
       assert.match(storyboardSettingsSource, /settings\.usePromptTemplate/u);
       assert.match(storyboardSettingsSource, /update\(\{ usePromptTemplate: checked \}\)/u);
@@ -1808,6 +1860,34 @@ const cases: RegressionCase[] = [
         },
       });
       assert.equal(disabledPlannerCalls, 0);
+    },
+  },
+  {
+    name: "Storyboard planning names the missing planner prompt instead of sending an empty one",
+    async run() {
+      const plan = (generateVideos: boolean, promptTemplate: string) =>
+        buildStoryboardIllustratorMessages({
+          meta: {
+            gameStoryboardPromptTemplates: [{ id: "planner", name: "Planner", promptTemplate }],
+            gameStoryboardIllustrationPlannerTemplateIds: ["planner"],
+            gameStoryboardAnimationPlannerTemplateIds: ["planner"],
+          },
+          setupConfig: null,
+          latestState: null,
+          sourceNarration: "Lyra lights a lantern.",
+          sections: [],
+          keyframeCount: 1,
+          durationSeconds: 6,
+          aspectRatio: "16:9",
+          generateVideos,
+        });
+      assert.match((await plan(false, "Plan the scene.")).systemPrompt, /^Plan the scene\./u);
+      await assert.rejects(plan(false, "   "), {
+        message: "The Storyboard Agent has no illustration planner prompt configured.",
+      });
+      await assert.rejects(plan(true, ""), {
+        message: "The Storyboard Agent has no animation planner prompt configured.",
+      });
     },
   },
 ];

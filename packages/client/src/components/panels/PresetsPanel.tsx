@@ -1,4 +1,5 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
+import { PanelVirtualList } from "./PanelVirtualList";
 import { useLibraryOrder } from "../../hooks/use-library-order";
 // ──────────────────────────────────────────────
 // Panel: Presets (overhauled — search, assign, edit, duplicate)
@@ -43,13 +44,13 @@ import {
   type CustomToolRow,
 } from "../../hooks/use-custom-tools";
 import { useChatStore } from "../../stores/chat.store";
-import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
+import { useUIStore } from "../../stores/ui.store";
 import { api, ApiError } from "../../lib/api-client";
 import { EXPORT_FAILED_TOAST_ID } from "../../lib/file-download";
 import { confirmNonEmptyFolderDelete, showConfirmDialog } from "../../lib/app-dialogs";
 import { ChoiceSelectionModal } from "../presets/ChoiceSelectionModal";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
-import { LibraryToolbar } from "../ui/LibraryToolbar";
+import { LibraryToolbar, SegmentedButtons } from "../ui/LibraryToolbar";
 import {
   FileText,
   Trash2,
@@ -61,21 +62,38 @@ import {
   Regex,
   GripVertical,
   Pencil,
-  ChevronDown,
   ChevronRight,
   FolderInput,
   Pause,
   Wrench,
   ShieldCheck,
   Camera,
+  SlidersHorizontal,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { sortBasicPanelItems, sortPanelFolders } from "../../lib/panel-sort";
+import { translate } from "../../localization/i18n";
+import {
+  sortBasicPanelItems,
+  sortFoldersByTokens,
+  sortItemsByTokens,
+  sortPanelFolders,
+  type LibrarySort,
+} from "../../lib/panel-sort";
+import { formatEstimatedTokens } from "../../lib/character-token-count";
 import { downloadJsonFile } from "../../lib/download-json";
 import { downloadZipFile } from "../../lib/download-zip";
-import { getFolderImportEntries, isPatternSafe, isStockMarinaraUniversalPreset } from "@marinara-engine/shared";
+import {
+  getFolderImportEntries,
+  isBuiltInRegexScript,
+  isPatternSafe,
+  isStockMarinaraUniversalPreset,
+  isTokenSort,
+  type RegexApplyMode,
+} from "@marinara-engine/shared";
+import { BuiltInPresetBadge } from "./BuiltInPresetBadge";
 import {
   createCustomToolFolderPackageFiles,
+  exportableWebhookUrl,
   importCustomToolEntries,
   serializeCustomToolForTransfer,
   type CustomToolImportReview,
@@ -104,6 +122,8 @@ import { useTranslation as useUiTranslation } from "react-i18next";
 import { clearActiveChatResourceDrag, writeChatResourceDragPayload } from "../../lib/chat-resource-drag";
 import { ChatResourceActionButton } from "../chat/ChatResourceActionButton";
 import { resolvePresetArtwork } from "../../lib/preset-artwork";
+import { ProfilesSection } from "./ProfilesSection";
+import { Checkbox } from "../ui/Checkbox";
 
 type PresetRow = {
   id: string;
@@ -115,6 +135,7 @@ type PresetRow = {
   author?: string;
   systemKey?: string;
   sectionOrder?: string | string[];
+  tokenEstimate?: number;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -154,8 +175,6 @@ function parseNullableNumber(value: unknown): number | null {
   }
   return null;
 }
-
-type RegexApplyMode = "prompt" | "display" | "both";
 
 function isRegexApplyMode(value: unknown): value is RegexApplyMode {
   return value === "prompt" || value === "display" || value === "both";
@@ -198,6 +217,7 @@ function serializeRegexScript(script: RegexScriptRow) {
     findRegex: script.findRegex,
     replaceString: script.replaceString,
     trimStrings: parseStringArray(script.trimStrings),
+    trimScope: script.trimScope === "match" ? ("match" as const) : ("result" as const),
     placement: parseStringArray(script.placement),
     flags: script.flags,
     promptOnly: parseBooleanValue(script.promptOnly, false),
@@ -234,6 +254,16 @@ function getNextRegexOrderBase(regexScripts: RegexScriptRow[] | undefined) {
   return (regexScripts ?? []).reduce((maxOrder, script) => Math.max(maxOrder, script.order), -1) + 1;
 }
 
+/** Why a SillyTavern script can't be imported: it runs only where regex scripts here don't. */
+export function regexImportSkipReason(entry: unknown): string | null {
+  if (!isJsonRecord(entry) || !Array.isArray(entry.placement) || entry.placement.length === 0) return null;
+  const runsHere = entry.placement.some(
+    (placement) =>
+      placement === 0 || placement === 1 || placement === 2 || placement === "ai_output" || placement === "user_input",
+  );
+  return runsHere ? null : translate("ui.regex.importSkippedPlacement");
+}
+
 function getUnsupportedStRegexPlacements(entry: unknown): number[] {
   if (!isJsonRecord(entry) || !Array.isArray(entry.placement)) return [];
   return entry.placement.filter(
@@ -262,13 +292,23 @@ function normalizeRegexImportEntry(entry: unknown, fallbackOrder: number) {
     .filter(
       (placementValue): placementValue is string => placementValue === "ai_output" || placementValue === "user_input",
     );
+  // A SillyTavern script that runs only on slash commands, World Info or reasoning has nothing to run on here.
+  if (rawPlacement.length > 0 && mappedPlacement.length === 0) return null;
 
+  // SillyTavern trims only the matched text; Marinara's own exports say which rule they use.
+  const trimScope =
+    entry.trimScope === "match" || entry.trimScope === "result"
+      ? entry.trimScope
+      : looksLikeSillyTavernRegex(entry) || !("promptOnly" in entry || "applyMode" in entry)
+        ? "match"
+        : "result";
   return {
     name,
     enabled: parseBooleanValue(entry.enabled, entry.disabled === undefined ? true : !parseBooleanValue(entry.disabled)),
     findRegex,
     replaceString: typeof entry.replaceString === "string" ? entry.replaceString : "",
     trimStrings: parseStringArray(entry.trimStrings),
+    trimScope,
     placement: mappedPlacement.length > 0 ? mappedPlacement : ["ai_output"],
     flags,
     promptOnly: readRegexApplyMode(entry) === "prompt",
@@ -279,6 +319,36 @@ function normalizeRegexImportEntry(entry: unknown, fallbackOrder: number) {
     minDepth: parseNullableNumber(entry.minDepth),
     maxDepth: parseNullableNumber(entry.maxDepth),
   };
+}
+
+// ponytail: rows are pinned only for the dragged id; ceiling = one dragged row
+function VirtualRows<T extends { id: string }>({
+  listKey,
+  items,
+  dragId,
+  gap,
+  estimate,
+  render,
+}: {
+  listKey: string;
+  items: T[];
+  dragId: string | null;
+  gap: number;
+  estimate: number;
+  render: (item: T, index: number) => ReactNode;
+}) {
+  const dragged = dragId ? items.findIndex((item) => item.id === dragId) : -1;
+  return (
+    <PanelVirtualList
+      listKey={listKey}
+      count={items.length}
+      getItemKey={(index) => items[index]!.id}
+      renderRow={(index) => render(items[index]!, index)}
+      estimateSize={estimate}
+      gap={gap}
+      pinnedIndex={dragged >= 0 ? dragged : undefined}
+    />
+  );
 }
 
 export function PresetsPanel() {
@@ -318,8 +388,8 @@ export function PresetsPanel() {
   const updateMetadata = useUpdateChatMetadata();
   const [search, setSearch] = useState("");
   const [choiceModalPresetId, setChoiceModalPresetId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"presets" | "regex" | "functions">("presets");
-  const [selectionTarget, setSelectionTarget] = useState<"presets" | "regex" | "functions" | null>(null);
+  const [tab, setTab] = useState<"presets" | "regex" | "functions" | "profiles">("presets");
+  const [selectionTarget, setSelectionTarget] = useState<"presets" | "regex" | "functions" | "profiles" | null>(null);
   const selectionMode = selectionTarget === "presets";
   const [selectedPresetIds, setSelectedPresetIds] = useState<Set<string>>(new Set());
   const [exportingSelected, setExportingSelected] = useState(false);
@@ -356,17 +426,26 @@ export function PresetsPanel() {
         (p.author ?? "").toLowerCase().includes(q),
     );
   }, [presets, search]);
+  const sortPresetRows = useCallback(
+    (items: readonly PresetRow[]) =>
+      isTokenSort(sort)
+        ? sortItemsByTokens(
+            items,
+            sort,
+            (preset) => preset.tokenEstimate,
+            (preset) => preset.name,
+          )
+        : sortBasicPanelItems(
+            items,
+            sort,
+            (preset) => preset.name,
+            (preset) => preset.createdAt || preset.updatedAt,
+          ),
+    [sort],
+  );
   const sortedPresets = useMemo(
-    () =>
-      orderLibraryItems(
-        sortBasicPanelItems(
-          filteredPresets,
-          sort,
-          (preset) => preset.name,
-          (preset) => preset.createdAt || preset.updatedAt,
-        ),
-      ),
-    [filteredPresets, sort, orderLibraryItems],
+    () => orderLibraryItems(sortPresetRows(filteredPresets)),
+    [filteredPresets, sortPresetRows, orderLibraryItems],
   );
   const presetSearchActive = search.trim().length > 0;
 
@@ -383,6 +462,11 @@ export function PresetsPanel() {
   const rootPresets = useMemo(
     () => sortedPresets.filter((preset) => !folderedPresetIds.has(preset.id)),
     [sortedPresets, folderedPresetIds],
+  );
+  const builtInPresets = rootPresets.filter(isStockMarinaraUniversalPreset);
+  const otherRootPresets = rootPresets.filter((preset) => !isStockMarinaraUniversalPreset(preset));
+  const hasVisiblePresetFolder = presetFolders.some(
+    (folder) => !presetSearchActive || folder.itemIds.some((id) => presetById.has(id)),
   );
 
   // Presets shows GLOBAL regex scripts only. Character-scoped scripts (non-empty
@@ -599,7 +683,13 @@ export function PresetsPanel() {
           const unsupportedPlacements = getUnsupportedStRegexPlacements(entry);
           const normalized = normalizeRegexImportEntry(entry, orderBase + index);
           if (!normalized) {
-            failed.push(`Entry ${index + 1}: missing name or find pattern.`);
+            const skipReason = regexImportSkipReason(entry);
+            failed.push(
+              translate("ui.regex.importEntryRejected", {
+                number: index + 1,
+                reason: skipReason ?? translate("ui.regex.importEntryMissingFields"),
+              }),
+            );
             continue;
           }
           try {
@@ -654,8 +744,8 @@ export function PresetsPanel() {
         return;
       }
 
-      const includesWebhookCredentials = tools.some(
-        (tool) => tool.executionType === "webhook" && Boolean(tool.webhookUrl),
+      const includesWebhookCredentials = tools.some((tool) =>
+        exportableWebhookUrl(tool.executionType, tool.webhookUrl),
       );
       if (
         includesWebhookCredentials &&
@@ -932,6 +1022,11 @@ export function PresetsPanel() {
       const wrapFormat = (preset.wrapFormat ?? "xml") as string;
       const isDefault = String(preset.isDefault) === "true";
       const isStock = isStockMarinaraUniversalPreset(preset);
+      const defaultBadge = isDefault && (
+        <span className="mari-chrome-muted-badge shrink-0 rounded px-1 py-0.5 text-[0.5625rem]">
+          {localizeUi("ui.panels.presetspanel.default")}
+        </span>
+      );
       const artwork = resolvePresetArtwork(preset);
       const pictureLabel = artwork
         ? localizeUi("ui.panels.presetspanel.replacePresetPicture")
@@ -1049,25 +1144,43 @@ export function PresetsPanel() {
             )}
             <div
               data-preset-open-action={preset.id}
-              className={cn("min-w-0 flex-1", !selectionMode && "pr-0 max-md:pr-36 [@media(pointer:coarse)]:pr-36")}
+              className={cn(
+                "min-w-0 flex-1",
+                !selectionMode &&
+                  (isStock && !activeChat
+                    ? "max-md:pr-24 [@media(pointer:coarse)]:pr-24"
+                    : "max-md:pr-36 [@media(pointer:coarse)]:pr-36"),
+              )}
             >
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5" title={preset.name}>
+                <span
+                  className={cn("min-w-0 flex-1 text-sm font-medium leading-5", isStock ? "break-words" : "truncate")}
+                  title={preset.name}
+                >
                   {preset.name}
                 </span>
-                {isDefault && (
-                  <span className="mari-chrome-muted-badge shrink-0 rounded px-1 py-0.5 text-[0.5625rem]">
-                    {localizeUi("ui.panels.presetspanel.default")}
-                  </span>
-                )}
+                {!isStock && defaultBadge}
               </div>
-              <div className="flex min-w-0 items-center gap-2 text-[0.6875rem] leading-4 text-[var(--muted-foreground)]">
+              <div
+                className={cn(
+                  "flex min-w-0 items-center gap-x-2 text-[0.6875rem] leading-4 text-[var(--muted-foreground)]",
+                  isStock && "flex-wrap gap-y-0.5",
+                )}
+              >
+                {isStock && <BuiltInPresetBadge />}
+                {isStock && defaultBadge}
                 <span className="flex shrink-0 items-center gap-0.5">
                   {wrapFormat === "xml" ? <Code2 size="0.5625rem" /> : <Hash size="0.5625rem" />}
                   {wrapFormat.toUpperCase()}
                 </span>
                 <span className="shrink-0">
                   {sectionCount} {localizeUi("ui.presets.sectionstab.sections")}
+                </span>
+                <span
+                  className="mari-chrome-text-muted flex shrink-0 items-center gap-1"
+                  title={localizeUi("ui.panels.presetspanel.tokenEstimateHint")}
+                >
+                  {formatEstimatedTokens(preset.tokenEstimate ?? 0, localizeUi)}
                 </span>
                 {preset.author && (
                   <span
@@ -1177,6 +1290,7 @@ export function PresetsPanel() {
       );
     },
     [
+      activeChat,
       activePresetId,
       canAssignToActiveChat,
       deletePreset,
@@ -1236,8 +1350,9 @@ export function PresetsPanel() {
           onChange: (value) => {
             manualOrder.setActive(value === "custom");
             folderDrag.setActive(value === "custom");
-            if (value !== "custom") setSort(value as ResourcePanelSort);
+            if (value !== "custom") setSort(value as LibrarySort);
           },
+          tokenSort: true,
         }}
         folder={{
           label: localizeUi("ui.panels.backgroundpicker.newFolder"),
@@ -1249,162 +1364,195 @@ export function PresetsPanel() {
         }}
       />
 
-      <PanelSection title={localizeUi("ui.panels.presetspanel.prompts")} icon={<FileText size="0.8125rem" />}>
+      <div className="flex flex-col gap-1">
+        {selectionMode && (
+          <label className="mb-2 flex min-h-11 cursor-pointer items-center gap-2 px-2 text-xs">
+            <Checkbox
+              checked={sortedPresets.length > 0 && sortedPresets.every((preset) => selectedPresetIds.has(preset.id))}
+              disabled={exportingSelected || sortedPresets.length === 0}
+              onChange={(event) =>
+                setSelectedPresetIds(new Set(event.target.checked ? sortedPresets.map((preset) => preset.id) : []))
+              }
+              className="h-4 w-4 accent-[var(--primary)]"
+            />
+            {localizeUi("ui.panels.presetspanel.selectAllPresets")}
+          </label>
+        )}
+        {builtInPresets.length > 0 && (
+          <div className="stagger-children flex flex-col gap-1 rounded-xl transition-colors">
+            {builtInPresets.map(renderPresetRow)}
+            {(otherRootPresets.length > 0 || hasVisiblePresetFolder) && (
+              <hr className="mx-2 my-1 border-[var(--border)]" />
+            )}
+          </div>
+        )}
         <div className="flex flex-col gap-0.5">
-          {folderDrag.orderItems(sortPanelFolders(presetFolders, sort)).map((folder) => {
-            const isEditing = editingFolderId === folder.id;
-            const folderItems = orderLibraryItems(
-              sortBasicPanelItems(
-                folder.itemIds.map((id) => presetById.get(id)).filter((item): item is PresetRow => Boolean(item)),
-                sort,
-                (preset) => preset.name,
-                (preset) => preset.createdAt || preset.updatedAt,
-              ),
-            );
-            if (presetSearchActive && folderItems.length === 0) return null;
-            const isExpanded = (presetSearchActive && folderItems.length > 0) || expandedFolderId === folder.id;
-            return (
-              <div
-                key={folder.id}
-                {...folderDrag.bind(folder.id)}
-                data-preset-folder-id={folder.id}
-                onDragOver={(event) => {
-                  if (draggedPresetId) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "move";
-                  }
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const payload = event.dataTransfer.getData("application/x-marinara-preset-ids");
-                  handlePresetDrop(folder.id, payload ? (JSON.parse(payload) as string[]) : undefined);
-                }}
-                className="flex flex-col rounded-lg transition-colors"
-              >
+          {folderDrag
+            .orderItems(
+              isTokenSort(sort)
+                ? sortFoldersByTokens(presetFolders, sort, (folder) =>
+                    folder.itemIds.reduce((total, id) => total + (presetById.get(id)?.tokenEstimate ?? 0), 0),
+                  )
+                : sortPanelFolders(presetFolders, sort),
+            )
+            .map((folder) => {
+              const isEditing = editingFolderId === folder.id;
+              const folderItems = orderLibraryItems(
+                sortPresetRows(
+                  folder.itemIds.map((id) => presetById.get(id)).filter((item): item is PresetRow => Boolean(item)),
+                ),
+              );
+              if (presetSearchActive && folderItems.length === 0) return null;
+              const isExpanded = (presetSearchActive && folderItems.length > 0) || expandedFolderId === folder.id;
+              return (
                 <div
-                  data-drag-surface
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isExpanded}
-                  aria-label={localizeUi("ui.panels.agentspanel.value1FolderValue2DoubleTapOrPressF2To", {
-                    value1: isExpanded
-                      ? localizeUi("ui.panels.ttsconfigcard.collapse")
-                      : localizeUi("ui.panels.ttsconfigcard.expand"),
-                    value2: folder.name,
-                  })}
-                  title={localizeUi("ui.panels.backgroundpicker.doubleClickDoubleTapOrPressF2ToRename")}
-                  className="group relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-all hover:bg-[var(--sidebar-accent)]/40 max-md:pr-12 [@media(pointer:coarse)]:pr-12"
-                  onClick={(event) =>
-                    handleFolderRenameGesture(folder.id, event, {
-                      onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
-                      onRename: () => {
-                        setEditingFolderId(folder.id);
-                        setEditFolderName(folder.name);
-                      },
-                    })
-                  }
-                  onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget) return;
-                    handleFolderRenameKeyDown(event, {
-                      onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
-                      onRename: () => {
-                        setEditingFolderId(folder.id);
-                        setEditFolderName(folder.name);
-                      },
-                    });
+                  key={folder.id}
+                  {...folderDrag.bind(folder.id)}
+                  data-preset-folder-id={folder.id}
+                  onDragOver={(event) => {
+                    if (draggedPresetId) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                    }
                   }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const payload = event.dataTransfer.getData("application/x-marinara-preset-ids");
+                    handlePresetDrop(folder.id, payload ? (JSON.parse(payload) as string[]) : undefined);
+                  }}
+                  className="flex flex-col rounded-lg transition-colors"
                 >
-                  <ChevronRight
-                    size="0.75rem"
-                    className={cn(
-                      "mari-chrome-accent-icon mari-accent-animated shrink-0 transition-transform duration-200 ease-out",
-                      isExpanded && "rotate-90",
-                    )}
-                  />
-                  <div className="min-w-0 flex-1">
-                    {isEditing ? (
-                      <input
-                        autoFocus
-                        value={editFolderName}
-                        onChange={(event) => setEditFolderName(event.target.value)}
-                        onKeyDown={(event) =>
-                          handleFolderRenameInputKeyDown(event, () => {
-                            setEditingFolderId(null);
-                            setEditFolderName("");
-                          })
-                        }
-                        onClick={(event) => event.stopPropagation()}
-                        onBlur={() => handleRenameFolder(folder.id)}
-                        className="w-full rounded bg-transparent px-1 py-0.5 text-xs font-medium outline-none ring-1 ring-[var(--marinara-chat-chrome-input-border-focus)]"
-                      />
-                    ) : (
-                      <>
-                        <div className="mari-chrome-text truncate text-xs font-medium">{folder.name}</div>
-                      </>
-                    )}
-                  </div>
-                  {folderItems.length > 0 && (
-                    <span
-                      data-folder-item-count="inline"
-                      className="shrink-0 text-[0.5625rem] text-[var(--muted-foreground)] max-md:hidden [@media(pointer:coarse)]:hidden"
-                    >
-                      {folderItems.length}
-                    </span>
-                  )}
                   <div
-                    data-folder-actions
-                    className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-lg bg-[var(--sidebar)] px-1 py-0.5 opacity-0 shadow-sm ring-1 ring-[var(--border)] transition-opacity group-hover:opacity-100 [@media(pointer:fine)]:group-focus-within:opacity-100 max-md:opacity-100 [@media(pointer:coarse)]:opacity-100 group-hover:[&_button]:pointer-events-auto [@media(pointer:fine)]:group-focus-within:[&_button]:pointer-events-auto max-md:[&_button]:pointer-events-auto [@media(pointer:coarse)]:[&_button]:pointer-events-auto"
+                    data-drag-surface
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isExpanded}
+                    aria-label={localizeUi("ui.panels.agentspanel.value1FolderValue2DoubleTapOrPressF2To", {
+                      value1: isExpanded
+                        ? localizeUi("ui.panels.ttsconfigcard.collapse")
+                        : localizeUi("ui.panels.ttsconfigcard.expand"),
+                      value2: folder.name,
+                    })}
+                    title={localizeUi("ui.panels.backgroundpicker.doubleClickDoubleTapOrPressF2ToRename")}
+                    className="group relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-all hover:bg-[var(--sidebar-accent)]/40 max-md:pr-12 [@media(pointer:coarse)]:pr-12"
+                    onClick={(event) =>
+                      handleFolderRenameGesture(folder.id, event, {
+                        onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
+                        onRename: () => {
+                          setEditingFolderId(folder.id);
+                          setEditFolderName(folder.name);
+                        },
+                      })
+                    }
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget) return;
+                      handleFolderRenameKeyDown(event, {
+                        onSingleClick: () => setExpandedFolderId(isExpanded ? null : folder.id),
+                        onRename: () => {
+                          setEditingFolderId(folder.id);
+                          setEditFolderName(folder.name);
+                        },
+                      });
+                    }}
                   >
+                    <ChevronRight
+                      size="0.75rem"
+                      className={cn(
+                        "mari-chrome-accent-icon mari-accent-animated shrink-0 transition-transform duration-200 ease-out",
+                        isExpanded && "rotate-90",
+                      )}
+                    />
+                    <div className="min-w-0 flex-1">
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          value={editFolderName}
+                          onChange={(event) => setEditFolderName(event.target.value)}
+                          onKeyDown={(event) =>
+                            handleFolderRenameInputKeyDown(event, () => {
+                              setEditingFolderId(null);
+                              setEditFolderName("");
+                            })
+                          }
+                          onClick={(event) => event.stopPropagation()}
+                          onBlur={() => handleRenameFolder(folder.id)}
+                          className="w-full rounded bg-transparent px-1 py-0.5 text-xs font-medium outline-none ring-1 ring-[var(--marinara-chat-chrome-input-border-focus)]"
+                        />
+                      ) : (
+                        <>
+                          <div className="mari-chrome-text truncate text-xs font-medium">{folder.name}</div>
+                        </>
+                      )}
+                    </div>
                     {folderItems.length > 0 && (
                       <span
-                        data-folder-item-count="actions"
-                        className="hidden px-1 text-[0.5625rem] text-[var(--muted-foreground)] max-md:inline [@media(pointer:coarse)]:inline"
+                        data-folder-item-count="inline"
+                        className="shrink-0 text-[0.5625rem] text-[var(--muted-foreground)] max-md:hidden [@media(pointer:coarse)]:hidden"
                       >
                         {folderItems.length}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void confirmNonEmptyFolderDelete(folder.itemIds.length, {
-                          title: "Delete Folder",
-                          message: `Delete "${folder.name}"? Its ${folder.itemIds.length} preset${
-                            folder.itemIds.length === 1 ? "" : "s"
-                          } will move out of the folder.`,
-                          confirmLabel: "Delete",
-                          tone: "destructive",
-                        }).then((ok) => {
-                          if (!ok) return;
-                          deletePresetFolder.mutate(folder.id);
-                          if (expandedFolderId === folder.id) setExpandedFolderId(null);
-                        });
-                      }}
-                      className="mari-chrome-control mari-chrome-control--small p-1"
-                      title={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
-                      aria-label={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
+                    <div
+                      data-folder-actions
+                      className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-lg bg-[var(--sidebar)] px-1 py-0.5 opacity-0 shadow-sm ring-1 ring-[var(--border)] transition-opacity group-hover:opacity-100 [@media(pointer:fine)]:group-focus-within:opacity-100 max-md:opacity-100 [@media(pointer:coarse)]:opacity-100 group-hover:[&_button]:pointer-events-auto [@media(pointer:fine)]:group-focus-within:[&_button]:pointer-events-auto max-md:[&_button]:pointer-events-auto [@media(pointer:coarse)]:[&_button]:pointer-events-auto"
                     >
-                      <Trash2 size="0.6875rem" />
-                    </button>
+                      {folderItems.length > 0 && (
+                        <span
+                          data-folder-item-count="actions"
+                          className="hidden px-1 text-[0.5625rem] text-[var(--muted-foreground)] max-md:inline [@media(pointer:coarse)]:inline"
+                        >
+                          {folderItems.length}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void confirmNonEmptyFolderDelete(folder.itemIds.length, {
+                            title: "Delete Folder",
+                            message: `Delete "${folder.name}"? Its ${folder.itemIds.length} preset${
+                              folder.itemIds.length === 1 ? "" : "s"
+                            } will move out of the folder.`,
+                            confirmLabel: "Delete",
+                            tone: "destructive",
+                          }).then((ok) => {
+                            if (!ok) return;
+                            deletePresetFolder.mutate(folder.id);
+                            if (expandedFolderId === folder.id) setExpandedFolderId(null);
+                          });
+                        }}
+                        className="mari-chrome-control mari-chrome-control--small p-1"
+                        title={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
+                        aria-label={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
+                      >
+                        <Trash2 size="0.6875rem" />
+                      </button>
+                    </div>
                   </div>
+                  <SmoothFolderContent
+                    open={isExpanded}
+                    className="ml-4 border-l border-[var(--border)]/20 pb-1 pl-1"
+                    innerClassName="flex flex-col gap-0.5"
+                  >
+                    {folderItems.length === 0 ? (
+                      <p className="mari-chrome-text-muted py-2 text-[0.625rem] italic">
+                        {localizeUi("ui.panels.presetspanel.dropPresetsHere")}
+                      </p>
+                    ) : (
+                      <VirtualRows
+                        listKey={`presets:folder:${folder.id}`}
+                        items={folderItems}
+                        dragId={draggedPresetId}
+                        gap={2}
+                        estimate={64}
+                        render={renderPresetRow}
+                      />
+                    )}
+                  </SmoothFolderContent>
                 </div>
-                <SmoothFolderContent
-                  open={isExpanded}
-                  className="ml-4 border-l border-[var(--border)]/20 pb-1 pl-1"
-                  innerClassName="flex flex-col gap-0.5"
-                >
-                  {folderItems.length === 0 ? (
-                    <p className="mari-chrome-text-muted py-2 text-[0.625rem] italic">
-                      {localizeUi("ui.panels.presetspanel.dropPresetsHere")}
-                    </p>
-                  ) : (
-                    folderItems.map((preset) => renderPresetRow(preset))
-                  )}
-                </SmoothFolderContent>
-              </div>
-            );
-          })}
+              );
+            })}
         </div>
 
         {/* Loading */}
@@ -1450,7 +1598,14 @@ export function PresetsPanel() {
         )}
 
         <div className="stagger-children flex min-h-8 flex-col gap-1 rounded-xl transition-colors">
-          {rootPresets.map((preset) => renderPresetRow(preset))}
+          <VirtualRows
+            listKey="presets:list"
+            items={otherRootPresets}
+            dragId={draggedPresetId}
+            gap={4}
+            estimate={64}
+            render={renderPresetRow}
+          />
         </div>
 
         {activeChat && !selectionMode && (
@@ -1460,7 +1615,7 @@ export function PresetsPanel() {
               : localizeUi("ui.panels.presetspanel.clickAPresetToEdit")}
           </p>
         )}
-      </PanelSection>
+      </div>
 
       {selectionMode && (
         <SelectionActionBar
@@ -1476,28 +1631,23 @@ export function PresetsPanel() {
 
   return (
     <div className="flex min-h-full flex-col gap-2 p-3">
-      <div className="flex flex-wrap gap-1" role="group" aria-label={localizeUi("navigation.topbar.presets")}>
-        {(["presets", "regex", "functions"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            className={cn(
-              "mari-chrome-control h-8 min-h-8 flex-auto px-2 text-[0.625rem]",
-              tab === value && "mari-chrome-control--selected",
-            )}
-            aria-pressed={tab === value}
-            onClick={() => setTab(value)}
-          >
-            {localizeUi(
-              value === "presets"
-                ? "navigation.topbar.presets"
-                : value === "regex"
-                  ? "ui.panels.regexsection.regexes"
-                  : "ui.panels.functionssection.functions",
-            )}
-          </button>
-        ))}
-      </div>
+      {/* One long button split by "|", the same height as the other panels' Download | Open Library. */}
+      <SegmentedButtons
+        groupLabel={localizeUi("navigation.topbar.presets")}
+        buttons={(
+          [
+            ["presets", FileText, "ui.panels.presetspanel.prompts"],
+            ["regex", Regex, "ui.panels.regexsection.regexes"],
+            ["functions", Wrench, "ui.panels.functionssection.functions"],
+            ["profiles", SlidersHorizontal, "ui.panels.profilessection.profiles"],
+          ] as const
+        ).map(([value, icon, labelKey]) => ({
+          icon,
+          label: localizeUi(labelKey),
+          pressed: tab === value,
+          onClick: () => setTab(value),
+        }))}
+      />
       <div className={tab === "presets" ? "contents" : "hidden"}>{presetLibrary}</div>
 
       <div className={tab === "functions" ? "contents" : "hidden"}>
@@ -1558,6 +1708,21 @@ export function PresetsPanel() {
           openRegexDetail={openRegexDetail}
           updateRegex={updateRegex}
           deleteRegex={deleteRegex}
+        />
+      </div>
+
+      <div className={tab === "profiles" ? "contents" : "hidden"}>
+        <ProfilesSection
+          selectionMode={selectionTarget === "profiles"}
+          setSelectionMode={(enabled) => {
+            if (enabled) {
+              setSelectedPresetIds(new Set());
+              setSelectionTarget("profiles");
+            } else {
+              setSelectionTarget((target) => (target === "profiles" ? null : target));
+            }
+          }}
+          activeChatMode={activeChat?.mode ?? null}
         />
       </div>
 
@@ -1761,8 +1926,7 @@ function RegexSection({
       >
         {selectionMode ? (
           <label className="flex min-h-11 w-6 shrink-0 cursor-pointer items-center justify-center">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={selectedIds.has(script.id)}
               disabled={busy}
               onChange={() => toggleSelection(script.id)}
@@ -1801,8 +1965,9 @@ function RegexSection({
           disabled={busy}
           onClick={() => (selectionMode ? toggleSelection(script.id) : openRegexDetail(script.id))}
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="min-w-0 break-words text-xs font-medium">{script.name}</span>
+            {isBuiltInRegexScript(script.id) && <BuiltInPresetBadge />}
             {paused && enabled && (
               <span
                 title={localizeUi("regex.library.pausedByFolder")}
@@ -1965,7 +2130,7 @@ function RegexSection({
               : undefined,
         }}
       />
-      <PanelSection title={localizeUi("ui.panels.regexsection.regexes")} icon={<Regex size="0.8125rem" />}>
+      <div className="flex flex-col gap-1">
         <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
           {localizeUi("ui.panels.regexsection.findReplacePatternsAppliedToAiOutputOrUser")}
         </div>
@@ -1983,8 +2148,7 @@ function RegexSection({
         {regexImportSuccess && <div className="mb-1 px-1 text-xs text-green-500">{regexImportSuccess}</div>}
         {selectionMode && (
           <label className="mb-2 flex min-h-11 cursor-pointer items-center gap-2 px-2 text-xs">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={visibleScripts.length > 0 && visibleScripts.every((script) => selectedIds.has(script.id))}
               disabled={busy}
               onChange={(event) =>
@@ -2004,7 +2168,14 @@ function RegexSection({
         ) : (
           <div data-preset-regex-root className="flex flex-col gap-0.5">
             {flat ? (
-              visibleScripts.map(renderScript)
+              <VirtualRows
+                listKey="presets:regex:flat"
+                items={visibleScripts}
+                dragId={draggedRegexId}
+                gap={2}
+                estimate={72}
+                render={renderScript}
+              />
             ) : (
               <>
                 {folders.map((folder) => {
@@ -2030,7 +2201,14 @@ function RegexSection({
                       searching={searching}
                     >
                       {scripts.length > 0 ? (
-                        scripts.map(renderScript)
+                        <VirtualRows
+                          listKey={`presets:regex:${folder.id}`}
+                          items={scripts}
+                          dragId={draggedRegexId}
+                          gap={2}
+                          estimate={72}
+                          render={renderScript}
+                        />
                       ) : (
                         <p className="mari-chrome-text-muted px-2 py-1 text-[0.625rem]">
                           {localizeUi("regex.library.emptyFolder")}
@@ -2039,7 +2217,14 @@ function RegexSection({
                     </PausableLibraryFolder>
                   );
                 })}
-                {rowsByFolder.get(null)?.map(renderScript)}
+                <VirtualRows
+                  listKey="presets:regex:root"
+                  items={rowsByFolder.get(null) ?? []}
+                  dragId={draggedRegexId}
+                  gap={2}
+                  estimate={72}
+                  render={renderScript}
+                />
               </>
             )}
           </div>
@@ -2092,7 +2277,7 @@ function RegexSection({
           />
         )}
         {moveMenu}
-      </PanelSection>
+      </div>
     </>
   );
 }
@@ -2278,8 +2463,7 @@ function FunctionsSection({
       >
         {selectionMode ? (
           <label className="flex min-h-11 w-6 shrink-0 cursor-pointer items-center justify-center">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={selectedIds.has(tool.id)}
               disabled={busy}
               onChange={() => toggleSelection(tool.id)}
@@ -2481,7 +2665,7 @@ function FunctionsSection({
               : undefined,
         }}
       />
-      <PanelSection title={localizeUi("ui.panels.functionssection.functions")} icon={<Wrench size="0.8125rem" />}>
+      <div className="flex flex-col gap-1">
         <div className="mb-1.5 px-1 text-[0.625rem] text-[var(--muted-foreground)]">
           {localizeUi("ui.panels.functionssection.customFunctionCallsAvailableFromChatSettings")}
         </div>
@@ -2570,8 +2754,7 @@ function FunctionsSection({
         )}
         {selectionMode && (
           <label className="mb-2 flex min-h-11 cursor-pointer items-center gap-2 px-2 text-xs">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={visibleTools.length > 0 && visibleTools.every((tool) => selectedIds.has(tool.id))}
               disabled={busy}
               onChange={(event) =>
@@ -2591,7 +2774,14 @@ function FunctionsSection({
         ) : (
           <div data-preset-functions-root className="flex flex-col gap-0.5">
             {flat ? (
-              visibleTools.map(renderTool)
+              <VirtualRows
+                listKey="presets:tools:flat"
+                items={visibleTools}
+                dragId={draggedFunctionId}
+                gap={2}
+                estimate={72}
+                render={renderTool}
+              />
             ) : (
               <>
                 {folders.map((folder) => {
@@ -2617,7 +2807,14 @@ function FunctionsSection({
                       searching={searching}
                     >
                       {tools.length > 0 ? (
-                        tools.map(renderTool)
+                        <VirtualRows
+                          listKey={`presets:tools:${folder.id}`}
+                          items={tools}
+                          dragId={draggedFunctionId}
+                          gap={2}
+                          estimate={72}
+                          render={renderTool}
+                        />
                       ) : (
                         <p className="mari-chrome-text-muted px-2 py-1 text-[0.625rem]">
                           {localizeUi("functions.library.emptyFolder")}
@@ -2626,7 +2823,14 @@ function FunctionsSection({
                     </PausableLibraryFolder>
                   );
                 })}
-                {rowsByFolder.get(null)?.map(renderTool)}
+                <VirtualRows
+                  listKey="presets:tools:root"
+                  items={rowsByFolder.get(null) ?? []}
+                  dragId={draggedFunctionId}
+                  gap={2}
+                  estimate={72}
+                  render={renderTool}
+                />
               </>
             )}
           </div>
@@ -2679,7 +2883,7 @@ function FunctionsSection({
           />
         )}
         {moveMenu}
-      </PanelSection>
+      </div>
     </>
   );
 }
@@ -2698,40 +2902,4 @@ function getFunctionParameterCount(parametersSchema: string) {
   } catch {
     return 0;
   }
-}
-
-function PanelSection({
-  title,
-  icon,
-  action,
-  defaultOpen = true,
-  children,
-}: {
-  title: string;
-  icon: ReactNode;
-  action?: ReactNode;
-  defaultOpen?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-
-  return (
-    <div className="mt-1">
-      <div className="flex items-center justify-between">
-        <button
-          onClick={() => setOpen((current) => !current)}
-          className="flex items-center gap-1.5 px-1 py-1 text-left text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]"
-        >
-          <ChevronDown
-            size="0.75rem"
-            className={cn("mari-chrome-accent-icon mari-accent-animated transition-transform", open && "rotate-180")}
-          />
-          <span className="text-[var(--marinara-chat-chrome-button-text)]">{icon}</span>
-          {title}
-        </button>
-        {action}
-      </div>
-      {open && <div className="mt-1 flex flex-col gap-1">{children}</div>}
-    </div>
-  );
 }

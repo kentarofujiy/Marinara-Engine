@@ -1,4 +1,4 @@
-import { clickTopbarPanel } from "./topbar-navigation.js";
+import { clickTopbarChats, clickTopbarPanel } from "./topbar-navigation.js";
 import { openConnectionsPanelModel, openDefaultsTile, ttsConfigCard, openJobSettings } from "./connections-panel.js";
 import {
   expect,
@@ -16,8 +16,9 @@ import type { HomeCustomWidgetCatalog } from "@marinara-engine/shared";
 import { downloadExport } from "./export-save.js";
 import { chooseBackgroundCardAction } from "./background-card-actions.js";
 import { forceColorValueEnablesColor } from "./playwright-color-environment.js";
-import { mockUILanguagePacks, selectUILanguage } from "./ui-language-fixtures.js";
+import { mockUILanguagePacks, selectUILanguage, uiLanguageRow } from "./ui-language-fixtures.js";
 import { chooseConnection } from "./connection-picker.js";
+import { chooseOption } from "./select-field.js";
 import { acquireMariThreadLock, releaseMariThreadLock } from "./mari-thread-lock.js";
 import { seedUIState } from "./ui-state-fixture.js";
 import {
@@ -618,15 +619,16 @@ test("Settings switches share one centered track and thumb geometry", async ({ p
     { id: "advanced", label: "Advanced" },
   ]) {
     await page.getByRole("tab", { name: label, exact: true }).click();
-    const tracks = page.locator(`#settings-panel-${id} [data-settings-switch-track]`);
-    await tracks.locator("[data-settings-switch-thumb]").evaluateAll(async (thumbs) => {
+    // Settings rows use the shared Switch: the button is the track and its one span the thumb.
+    const tracks = page.locator(`#settings-panel-${id} [role="switch"]`);
+    await tracks.locator(":scope > span").evaluateAll(async (thumbs) => {
       await Promise.all(
         thumbs.flatMap((thumb) => thumb.getAnimations().map((animation) => animation.finished.catch(() => undefined))),
       );
     });
     const metrics = await tracks.evaluateAll((elements) =>
       elements.map((track) => {
-        const thumb = track.querySelector<HTMLElement>("[data-settings-switch-thumb]");
+        const thumb = track.querySelector<HTMLElement>(":scope > span");
         if (!thumb) throw new Error("Settings switch track is missing its shared thumb");
         const trackBox = track.getBoundingClientRect();
         const thumbBox = thumb.getBoundingClientRect();
@@ -739,7 +741,7 @@ test("Art scale sliders stay interactive at the largest display size", async ({ 
     .getByRole("group", { name: "Appearance by chat mode" })
     .getByRole("button", { name: "App", exact: true })
     .click();
-  await page.locator("#settings-control-display-size select").selectOption("22");
+  await chooseOption(page, page.locator('#settings-control-display-size [role="combobox"]'), "Huge");
   for (const controlId of controlIds) await exerciseSlider(controlId);
 });
 
@@ -1199,9 +1201,15 @@ test("Chat Settings adds a formatted greeting after the setup wizard is skipped"
 
     const drawer = page.locator(".mari-chat-settings-drawer");
     await expect(drawer).toBeVisible();
-    const settingsProfileSelect = drawer.getByLabel("Profile", { exact: true });
-    await expect(settingsProfileSelect).toHaveAttribute("title", "Apply a settings profile to this chat");
-    await expect(settingsProfileSelect.locator("option:checked")).toHaveText("Custom settings profile");
+    // #9244: the profile field opens the shared picker window instead of a native select.
+    const settingsProfileField = drawer.getByRole("button", { name: "Profile", exact: true });
+    await expect(settingsProfileField).toHaveAttribute("title", "Apply a settings profile to this chat");
+    await expect(settingsProfileField).toHaveText("Custom settings profile");
+    await settingsProfileField.click();
+    const profilePicker = page.getByRole("dialog", { name: "Profile", exact: true });
+    await expect(profilePicker.locator("[data-pick-row]", { hasText: "Default" })).toBeVisible();
+    await settingsProfileField.click();
+    await expect(profilePicker).toBeHidden();
     // #8555 added the profile builder's Edit and New buttons: Edit carries the same "Cannot save" title for the
     // Default profile, and New (from this chat's settings) replaced the save-as-new icon.
     await expect(
@@ -1718,7 +1726,7 @@ test("Author's Notes keeps its expand and full macro guide inside the field", as
     expect(macroHelp).toContain(negationSyntax);
     expect(macroHelp).toContain("{{date.world_state}} - Current date tracked by World State");
     expect(macroHelp).toContain('"is not", "not contains", and "not includes"');
-    await macroReference.getByRole("button", { name: "Close macro reference", exact: true }).click();
+    await macroReference.getByRole("button", { name: "Close Macro reference", exact: true }).click();
     await expect(panel).toBeVisible();
 
     await field.getByRole("button", { name: "Expand editor", exact: true }).click();
@@ -1729,7 +1737,7 @@ test("Author's Notes keeps its expand and full macro guide inside the field", as
     );
     const savedNotes = '{{#if char == "Albedo"}}Keep {{user}} curious.{{else}}Keep the scene curious.{{/if}}';
     await expandedEditor.locator("textarea").fill(savedNotes);
-    await expandedEditor.getByRole("button", { name: "Close expanded editor", exact: true }).click();
+    await expandedEditor.getByRole("button", { name: "Close Author's Notes", exact: true }).click();
     await expect(panel).toBeVisible();
     await expect
       .poll(async () => {
@@ -1794,7 +1802,7 @@ test("summary macro editor stays above its floating panel", async ({ page, reque
       await summaryPanel.evaluate((element) => Number(getComputedStyle(element).zIndex)),
     );
     await expandedEditor.locator("textarea").fill("The expanded summary remains usable.");
-    await expandedEditor.getByRole("button", { name: "Close expanded editor", exact: true }).click();
+    await expandedEditor.getByRole("button", { name: "Close Summary title", exact: true }).click();
     await expect(summaryPanel).toBeVisible();
   } finally {
     await request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
@@ -2991,12 +2999,12 @@ test("resource panel sort fields share the canonical width", async ({ page }, te
   const rightPanel = page.locator('[data-component="RightPanelDesktop"]');
 
   await clickTopbarPanel(page, "lorebooks");
-  const lorebookSort = rightPanel.locator("select.mari-chrome-sort-field:visible");
+  const lorebookSort = rightPanel.locator("[role=combobox].mari-chrome-sort-field:visible");
   await expect(lorebookSort).toBeVisible();
   const lorebookWidth = await lorebookSort.evaluate((element) => element.getBoundingClientRect().width);
 
   await clickTopbarPanel(page, "personas");
-  const personaSort = rightPanel.locator("select.mari-chrome-sort-field:visible");
+  const personaSort = rightPanel.locator("[role=combobox].mari-chrome-sort-field:visible");
   await expect(personaSort).toBeVisible();
   const personaWidth = await personaSort.evaluate((element) => element.getBoundingClientRect().width);
   const rootFontSize = await page
@@ -5247,7 +5255,11 @@ test("Character and persona sheets persist an explicit reference choice and fall
     await sheetThumbnail.focus();
     await sheetThumbnail.press("Enter");
     await expect(sheetPreview).toBeVisible();
-    await expect(sheetPreview.locator(".mari-modal-panel")).toHaveCount(0);
+    // The viewer sits on a Modal panel since #9455; the panel paints no chrome around the picture.
+    const sheetPanel = sheetPreview.locator(".mari-modal-panel");
+    await expect(sheetPanel).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(sheetPanel).toHaveCSS("border-width", "0px");
+    await expect(sheetPanel).toHaveCSS("box-shadow", "none");
     await expect(sheetPreview.getByRole("heading")).toHaveCount(0);
     await expect(sheetPreview.getByAltText(`${characterName} character sheet`, { exact: true })).toHaveJSProperty(
       "src",
@@ -5267,7 +5279,7 @@ test("Character and persona sheets persist an explicit reference choice and fall
     await expandedSheet.click();
     await sheetPreview.click({ position: { x: 2, y: 2 } });
     await expect(sheetPreview).toBeHidden();
-    await expect(editor.getByRole("checkbox", { name: "Use character sheet" })).toBeChecked();
+    await expect(editor.getByRole("switch", { name: "Use character sheet" })).toBeChecked();
     await expect(editor.getByRole("heading", { name: "Choose from Character Gallery", exact: true })).toHaveCount(0);
     await editor
       .locator('[data-editor-subsection="character-sheet"]')
@@ -5276,7 +5288,8 @@ test("Character and persona sheets persist an explicit reference choice and fall
     const sheetDialog = page.getByRole("dialog", { name: "Create Character Sheet" });
     await expect(sheetDialog).toBeVisible();
     await expect(sheetDialog.getByText("Character Sheet Prompt", { exact: true })).toBeVisible();
-    await expect(sheetDialog.getByRole("button", { name: "Save as Character Sheet", exact: true })).toBeDisabled();
+    // Save shows only once an image exists (#8795).
+    await expect(sheetDialog.getByRole("button", { name: "Save as Character Sheet", exact: true })).toHaveCount(0);
     await sheetDialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     await openImagesSubsection(editor, "Gallery");
@@ -5299,9 +5312,11 @@ test("Character and persona sheets persist an explicit reference choice and fall
       .locator('[data-editor-subsection="gallery"]')
       .getByRole("button", { name: "Create with AI", exact: true })
       .click();
-    await expect(sheetDialog).toBeVisible();
-    await expect(sheetDialog.getByText("Character Sheet Prompt", { exact: true })).toBeVisible();
-    await sheetDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    // The gallery's Create with AI has its own title and a Type picker that starts on Character sheet (#9379).
+    const galleryCreateDialog = page.getByRole("dialog", { name: "Create with AI", exact: true });
+    await expect(galleryCreateDialog).toBeVisible();
+    await expect(galleryCreateDialog.getByText("Character Sheet Prompt", { exact: true })).toBeVisible();
+    await galleryCreateDialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     await editor
       .locator(".mari-editor-header .mari-editor-action")
@@ -5319,7 +5334,7 @@ test("Character and persona sheets persist an explicit reference choice and fall
     await openImagesSubsection(personaEditor, "Character Sheet");
     await expect(personaEditor.getByRole("heading", { name: "Character Sheet", exact: true })).toBeVisible();
     await expect(personaEditor.getByAltText(`${personaName} character sheet`)).toBeVisible();
-    await expect(personaEditor.getByRole("checkbox", { name: "Use character sheet" })).toBeChecked();
+    await expect(personaEditor.getByRole("switch", { name: "Use character sheet" })).toBeChecked();
     await personaEditor
       .locator('[data-editor-subsection="character-sheet"]')
       .getByRole("button", { name: "Create with AI", exact: true })
@@ -5339,8 +5354,8 @@ test("Character and persona sheets persist an explicit reference choice and fall
       .locator('[data-editor-subsection="gallery"]')
       .getByRole("button", { name: "Create with AI", exact: true })
       .click();
-    await expect(sheetDialog).toBeVisible();
-    await sheetDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(galleryCreateDialog).toBeVisible();
+    await galleryCreateDialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     const exportResponse = await request.get(`/api/characters/${character.id}/export`);
     expect(exportResponse.ok()).toBeTruthy();
@@ -5654,7 +5669,7 @@ test("expanded character editors keep native keyboard and quote caret behavior",
     await expect(aboutMe).toHaveValue("alpha\nbeta");
     await expect(fields.getByRole("button", { name: "AI Write", exact: true })).toHaveCount(0);
     await expect(fields.getByRole("button", { name: "AI Write sources", exact: true })).toHaveCount(0);
-    await expect(fields.locator("select")).toHaveCount(1);
+    await expect(fields.getByRole("combobox")).toHaveCount(1);
 
     await aboutMe.evaluate((textarea: HTMLTextAreaElement) => {
       textarea.focus();
@@ -5701,7 +5716,7 @@ test("expanded character editors keep native keyboard and quote caret behavior",
     await page.keyboard.press("Shift+Tab");
     await expect(expandedEditor).toHaveValue("alpha\nbeta");
 
-    await page.getByRole("button", { name: "Close expanded editor", exact: true }).click();
+    await page.getByRole("button", { name: "Close About Me", exact: true }).click();
     await openEditorSection(editor, "Card");
     const descriptionField = page.locator("#character-card-description");
     await descriptionField.getByRole("button", { name: "Expand editor", exact: true }).click();
@@ -5875,6 +5890,9 @@ test("character schedules export the live draft and import safely", async ({ pag
     await section.getByRole("button").filter({ hasText: characterName }).click();
     const dialog = page.getByRole("dialog", { name: `Edit ${characterName} Schedule` });
     await expect(dialog).toBeVisible();
+    // A phone sheet waits below the screen until its slide starts, so it can pass the stable check there; a tap
+    // during the slide lands its mouseup on another row and the day never opens. Act once it has arrived.
+    await expect(dialog.locator(".mari-modal-panel")).toHaveCSS("transform", "none");
     return dialog;
   };
   const expandMonday = async (dialog: Locator) => {
@@ -6619,15 +6637,10 @@ test("Conversation swipe controls match Roleplay sizing and chat-chrome colors",
             });
             expect.soft(offset, `${layout} swipes align with the message row`).toBeLessThan(1);
           }
-          // With two or more swipes a Roleplay counter is a button that opens the swipe list (#9176); Conversation
-          // layouts keep the field you type a number into, inside the same `.mari-swipe-input` box. `input` is
-          // whichever shows the number.
-          const NUMBER = ".mari-swipe-input input, button.mari-swipe-input";
+          // Both layouts show the field you type a number into; Roleplay adds a list button after the arrows.
+          const NUMBER = ".mari-swipe-input input";
           const input = control.locator(NUMBER);
-          const counter = () =>
-            input.evaluate((element) =>
-              element instanceof HTMLInputElement ? element.value : (element.textContent ?? "").trim(),
-            );
+          const counter = () => input.inputValue();
           await expect.poll(counter).toBe("1");
           // Compare the settled theme color, not WebKit's retained Oklab
           // serialization from the color transition between test themes.
@@ -6636,7 +6649,6 @@ test("Conversation swipe controls match Roleplay sizing and chat-chrome colors",
           });
           const metrics = await control.evaluate((element, number) => {
             const button = element.querySelector("button")!;
-            // The bordered box is `.mari-swipe-input` in both kinds; the number's font is on the field or button.
             const box = element.querySelector(".mari-swipe-input")!;
             const field = element.querySelector(number)!;
             const icon = button.querySelector("svg")!;
@@ -6649,16 +6661,14 @@ test("Conversation swipe controls match Roleplay sizing and chat-chrome colors",
               buttonWidth: button.getBoundingClientRect().width,
               buttonHeight: button.getBoundingClientRect().height,
               iconWidth: icon.getBoundingClientRect().width,
-              inputWidth: box.getBoundingClientRect().width,
+              // The field, not the capsule: only Roleplay adds the list button to the capsule.
+              inputWidth: field.getBoundingClientRect().width,
               inputHeight: box.getBoundingClientRect().height,
               inputFontSize: getComputedStyle(field).fontSize,
               inputRadius: getComputedStyle(box).borderRadius,
             };
           }, NUMBER);
           if (layout === "roleplay") roleplayMetrics = metrics;
-          // Known failure on phones: #9176 kept Conversation's typed counter on purpose, and a phone field gets a
-          // 17px font (so iOS does not zoom) while Roleplay's counter button stays at 10.6px. Left failing so the
-          // difference is decided, not hidden.
           else expect.soft(metrics, `${layout} ${theme} ${width}px matches Roleplay`).toEqual(roleplayMetrics);
           const actionColor = await readCssVariableColor(page, "--marinara-chat-message-action-text");
           await expect.soft(control).toHaveCSS("color", actionColor, { timeout: 500 });
@@ -6689,10 +6699,16 @@ test("Conversation swipe controls match Roleplay sizing and chat-chrome colors",
           // Greetings), Conversation types its number.
           const jumpTo = async (index: number) => {
             if (layout === "roleplay") {
-              await input.click();
+              await control.getByRole("button", { name: /^Greeting \d+ of / }).click();
               const list = page.getByRole("listbox", { name: "Greetings", exact: true });
+              // A click opens the row in the reader; its button uses it.
               await list.getByRole("option").nth(index).click();
+              await page.getByRole("button", { name: "Use this greeting", exact: true }).click();
               await expect(list).toBeHidden();
+              // Its "Switched to …" toast (with Undo) lies over the rows on a phone and keeps itself while hovered.
+              const switched = page.locator("[data-sonner-toast]").filter({ hasText: "Switched to" });
+              await switched.getByRole("button", { name: "Close toast", exact: true }).click();
+              await expect(switched).toHaveCount(0);
             } else {
               const field = control.getByRole("textbox");
               await field.fill(String(index + 1));
@@ -7290,12 +7306,20 @@ test("desktop Roleplay composition keeps ambient work off the input path and gro
       });
     });
     await page.setViewportSize({ width: 1440, height: 700 });
+    const liveAccent = () => root.evaluate((element) => (element as HTMLElement).style.getPropertyValue("--primary"));
+    // Before typing, the pulse ticks keep rewriting the root accent.
+    const idleAccent = await liveAccent();
+    await expect.poll(liveAccent).not.toBe(idleAccent);
     await input.focus();
 
     await expect
       .poll(() => page.evaluate(() => (window as Window & { __lastKeyboardOpen?: boolean }).__lastKeyboardOpen))
       .toBe(false);
-    await expect(root).not.toHaveAttribute("data-marinara-accent-animation");
+    // Typing pauses the ticks. The root attribute stays, so focus and blur no longer restyle the page (#9400).
+    await expect(root).toHaveAttribute("data-marinara-accent-animation");
+    const typingAccent = await liveAccent();
+    await page.waitForTimeout(1_200);
+    expect(await liveAccent()).toBe(typingAccent);
 
     const initialHeight = await input.evaluate((element) => {
       element.style.flex = "0 0 240px";
@@ -7910,8 +7934,8 @@ test("Roleplay can show streaming reasoning inline and control automatic collaps
       .getByRole("button", { name: "Roleplay", exact: true })
       .click();
     const keepControl = page.locator("#settings-control-keep-roleplay-thinking-expanded");
-    const showToggle = showControl.getByRole("checkbox", { name: "Show Thinking In Messages" });
-    const keepToggle = keepControl.getByRole("checkbox", { name: "Don't Collapse Thinking" });
+    const showToggle = showControl.getByRole("switch", { name: "Show Thinking In Messages" });
+    const keepToggle = keepControl.getByRole("switch", { name: "Don't Collapse Thinking" });
     await showControl.scrollIntoViewIfNeeded();
     await expect(showToggle).not.toBeChecked();
     await expect(keepToggle).toBeDisabled();
@@ -8197,6 +8221,10 @@ test("Roleplay side panels synchronize their slide with the desktop shell resize
     await page.addInitScript((chatId) => {
       localStorage.setItem("marinara-active-chat-id", chatId);
     }, chat.id);
+    // The test docks the sidebar on the left, a synced setting: keep that off the server other tests read.
+    await page.route("**/api/app-settings/ui", (route) =>
+      route.request().method() === "GET" ? route.fallback() : route.fulfill({ json: { success: true } }),
+    );
     await page.goto("/");
     const charactersButton = page.getByTitle("Characters");
     await expect(charactersButton).toBeVisible();
@@ -8204,57 +8232,67 @@ test("Roleplay side panels synchronize their slide with the desktop shell resize
     // Exercise the panel over a dense transcript, including its lazy first open.
     await charactersButton.click();
     await expect(page.locator('[data-component="RightPanel"]')).toBeVisible();
-    const rightSlot = page.locator('[data-component="RightPanelDesktopSlot"]');
-    const rightPanel = page.locator('[data-component="RightPanelDesktop"]');
-    const leftSlot = page.locator('[data-component="ChatSidebarSlot"]');
-    const leftPanel = page.locator('[data-component="ChatSidebarPanel"]');
+    // Chats and the panels share one sidebar slot (#9492), docked on the right by default.
+    const slot = page.locator('[data-component="SidebarSlot"]');
+    const panel = page.locator('[data-component="SidebarSlotPanel"]');
     const centerContent = page.locator('[data-component="CenterContent"]');
-    await expect(rightPanel).toHaveClass(/mari-shell-panel-enter-right/);
-    await rightSlot.evaluate(async (element) => {
-      const panel = element.querySelector('[data-component="RightPanelDesktop"]');
-      await Promise.all(
-        [element, panel]
-          .flatMap((target) => target?.getAnimations() ?? [])
-          .map((animation) => animation.finished.catch(() => undefined)),
-      );
-    });
-    const openRightSlotWidth = (await rightSlot.boundingBox())?.width ?? 0;
-    expect(openRightSlotWidth).toBeGreaterThan(0);
+    const settle = () =>
+      slot.evaluate(async (element) => {
+        const motion = element.querySelector('[data-component="SidebarSlotPanel"]');
+        await Promise.all(
+          [element, motion]
+            .flatMap((target) => target?.getAnimations() ?? [])
+            .map((animation) => animation.finished.catch(() => undefined)),
+        );
+      });
+    await expect(slot).toHaveAttribute("data-sidebar-side", "right");
+    await expect(panel).toHaveClass(/mari-shell-panel-enter-right/);
+    await settle();
+    expect((await slot.boundingBox())?.width ?? 0).toBeGreaterThan(0);
     const centerWidthWithRightPanel = (await centerContent.boundingBox())?.width ?? 0;
     await page.getByRole("button", { name: "Close panel" }).click();
-    await expect(rightPanel).toHaveClass(/mari-shell-panel-exit-right/);
-    await expect(rightSlot).toHaveCSS("width", "0px");
+    await expect(panel).toHaveClass(/mari-shell-panel-exit-right/);
+    await expect(slot).toHaveCSS("width", "0px");
     expect((await centerContent.boundingBox())?.width ?? 0).toBeGreaterThan(centerWidthWithRightPanel);
 
     await page.locator('[data-tour="sidebar-toggle"]').click();
-    await expect(leftSlot).not.toHaveCSS("width", "0px");
-    await expect(leftPanel).toHaveClass(/mari-shell-panel-enter-left/);
-    await leftSlot.evaluate(async (element) => {
-      const panel = element.querySelector('[data-component="ChatSidebarPanel"]');
-      await Promise.all(
-        [element, panel]
-          .flatMap((target) => target?.getAnimations() ?? [])
-          .map((animation) => animation.finished.catch(() => undefined)),
-      );
-    });
-    const openLeftSlotWidth = (await leftSlot.boundingBox())?.width ?? 0;
-    expect(openLeftSlotWidth).toBeGreaterThan(0);
-    const centerWidthWithLeftPanel = (await centerContent.boundingBox())?.width ?? 0;
+    await expect(slot).not.toHaveCSS("width", "0px");
+    await expect(panel).toHaveClass(/mari-shell-panel-enter-right/);
+    await expect(page.locator('[data-component="ChatSidebarPanel"]')).toHaveAttribute("aria-hidden", "false");
+    await settle();
+    expect((await slot.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+    const centerWidthWithChats = (await centerContent.boundingBox())?.width ?? 0;
     await page.locator('[data-tour="sidebar-toggle"]').click();
-    await expect(leftPanel).toHaveClass(/mari-shell-panel-exit-left/);
-    await expect(leftSlot).toHaveCSS("width", "0px");
-    expect((await centerContent.boundingBox())?.width ?? 0).toBeGreaterThan(centerWidthWithLeftPanel);
+    await expect(panel).toHaveClass(/mari-shell-panel-exit-right/);
+    await expect(slot).toHaveCSS("width", "0px");
+    expect((await centerContent.boundingBox())?.width ?? 0).toBeGreaterThan(centerWidthWithChats);
 
-    for (const [slot, panel] of [
-      [rightSlot, rightPanel],
-      [leftSlot, leftPanel],
-    ] as const) {
-      const slotTransitions = await slot.evaluate((element) => getComputedStyle(element).transitionProperty);
-      const panelTransitions = await panel.evaluate((element) => getComputedStyle(element).transitionProperty);
-      expect(slotTransitions.split(",").map((property) => property.trim())).toContain("width");
-      expect(panelTransitions.split(",").map((property) => property.trim())).toContain("transform");
-      expect(panelTransitions.split(",").map((property) => property.trim())).not.toContain("width");
-    }
+    // Docked on the left, the same slot opens before the center and slides in from and out to the left.
+    await page.evaluate(async () => {
+      const { useUIStore } = (await import("/src/stores/ui.store.ts" as string)) as {
+        useUIStore: { getState: () => { setSidebarSide: (side: "left" | "right") => void } };
+      };
+      useUIStore.getState().setSidebarSide("left");
+    });
+    await expect(slot).toHaveAttribute("data-sidebar-side", "left");
+    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await expect(slot).not.toHaveCSS("width", "0px");
+    await expect(panel).toHaveClass(/mari-shell-panel-enter-left/);
+    await settle();
+    const leftSlotBox = (await slot.boundingBox())!;
+    const centerBoxWithLeftChats = (await centerContent.boundingBox())!;
+    expect(leftSlotBox.width).toBeGreaterThan(0);
+    expect(leftSlotBox.x + leftSlotBox.width).toBeLessThanOrEqual(centerBoxWithLeftChats.x + 1);
+    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await expect(panel).toHaveClass(/mari-shell-panel-exit-left/);
+    await expect(slot).toHaveCSS("width", "0px");
+    expect((await centerContent.boundingBox())?.width ?? 0).toBeGreaterThan(centerBoxWithLeftChats.width);
+
+    const slotTransitions = await slot.evaluate((element) => getComputedStyle(element).transitionProperty);
+    const panelTransitions = await panel.evaluate((element) => getComputedStyle(element).transitionProperty);
+    expect(slotTransitions.split(",").map((property) => property.trim())).toContain("width");
+    expect(panelTransitions.split(",").map((property) => property.trim())).toContain("transform");
+    expect(panelTransitions.split(",").map((property) => property.trim())).not.toContain("width");
   } finally {
     await page.request.delete(`/api/chats/${chat.id}`);
   }
@@ -8961,7 +8999,8 @@ test("external Agent imports require the Danger Zone gate and explicit capabilit
     await clickTopbarPanel(page, "agents");
     const importAgents = page.getByTitle("Import agents");
     await expect(importAgents).toHaveCount(1);
-    await expect(importAgents).toHaveAttribute("aria-disabled", "false");
+    // The phone toolbar leaves aria-disabled out once the button works, the desktop one says "false".
+    await expect(importAgents).not.toHaveAttribute("aria-disabled", "true");
     await expect(page.getByTitle("Import agent folder")).toHaveCount(0);
     await importAgents.click();
     const importSourceDialog = page.getByRole("dialog", { name: "Import agents" });
@@ -9526,7 +9565,7 @@ for (const owner of ["character", "persona"] as const) {
       const close = lightbox.getByRole("button", { name: "Close image", exact: true });
       await close.focus();
       await page.keyboard.press("Tab");
-      await expect(lightbox.getByRole("button", { name: "Set as avatar", exact: true })).toBeFocused();
+      await expect(lightbox.getByRole("button", { name: "Use as avatar", exact: true })).toBeFocused();
       await page.keyboard.press("Shift+Tab");
       await expect(close).toBeFocused();
       const deleteImage = lightbox.getByRole("button", { name: "Delete", exact: true });
@@ -10366,7 +10405,7 @@ test("chat Help can be hidden permanently from the overlay or App Behavior", asy
     await clickTopbarPanel(page, "settings");
     const settingRow = page.locator("#settings-control-hide-chat-help-button");
     await expect(settingRow).toBeVisible();
-    const settingToggle = settingRow.locator('input[type="checkbox"]');
+    const settingToggle = settingRow.locator('[role="switch"]');
     await expect(settingToggle).toBeChecked();
     const rowBox = await settingRow.boundingBox();
     const confirmBox = await page.locator("#settings-control-confirm-before-delete").boundingBox();
@@ -10678,9 +10717,10 @@ test("prompt preset transfers discard deprecated generation parameters", async (
     const compatibleStoredResponse = await request.get(`/api/prompts/${compatibleImport.presetId}`);
     const compatibleStored = (await compatibleStoredResponse.json()) as { parameters: string };
     const compatibleParameters = JSON.parse(compatibleStored.parameters) as Record<string, unknown>;
-    expect(compatibleParameters).not.toHaveProperty("temperature");
+    // A SillyTavern preset keeps its samplers and reasoning effort; its output length stays on the connection
+    // (#9647).
+    expect(compatibleParameters).toMatchObject({ temperature: 0.19, reasoningEffort: "low" });
     expect(compatibleParameters).not.toHaveProperty("maxTokens");
-    expect(compatibleParameters).not.toHaveProperty("reasoningEffort");
     const compatibleSectionsResponse = await request.get(`/api/prompts/${compatibleImport.presetId}/sections`);
     expect(await compatibleSectionsResponse.json()).toContainEqual(
       expect.objectContaining({ content: "Compatible prompt content survives import." }),
@@ -10879,7 +10919,7 @@ test("preset token counters stay localized and editable with malformed marker se
     for (const name of Object.keys(brokenConfigs)) {
       const card = cards.filter({ hasText: name });
       await card.locator("[data-preset-section-toggle]").click();
-      await expect(card.locator("[data-preset-section-position]")).toBeVisible();
+      await expect(card.locator('[id^="preset-section-position-"]')).toBeVisible();
       await expect(card.locator("textarea")).toHaveCount(0);
       await card.locator("[data-preset-section-toggle]").click();
     }
@@ -10888,7 +10928,7 @@ test("preset token counters stay localized and editable with malformed marker se
       await card.locator("[data-preset-section-toggle]").click();
       // #8625 shows the same count in the section's header badge, so read the field's own counter.
       await expect(card.locator("p", { hasText: /^約3トークン$/u })).toBeVisible();
-      await expect(card.locator("[data-preset-section-position]")).toBeVisible();
+      await expect(card.locator('[id^="preset-section-position-"]')).toBeVisible();
       if (name === "Agent marker") await card.locator("[data-preset-section-toggle]").click();
     }
     const prompt = cards.filter({ hasText: "CJK prompt" });
@@ -10899,14 +10939,14 @@ test("preset token counters stay localized and editable with malformed marker se
     await expect(expanded.getByText("約2トークン", { exact: true })).toBeVisible();
     await expanded.locator("textarea").fill("你好世界你好世界");
     await expect(expanded.getByText("約6トークン", { exact: true })).toBeVisible();
-    await expect(expanded.getByRole("button", { name: "Close expanded editor" })).toBeVisible();
+    await expect(expanded.getByRole("button", { name: "Close Edit: CJK prompt", exact: true })).toBeVisible();
     const bounds = await expanded.evaluate((element) => ({
       content: element.scrollWidth,
       viewport: document.documentElement.clientWidth,
     }));
     expect(bounds.content).toBeLessThanOrEqual(bounds.viewport + 1);
     await page.screenshot({ path: testInfo.outputPath("localized-expanded-token-counter.png") });
-    await expanded.getByRole("button", { name: "Close expanded editor" }).click();
+    await expanded.getByRole("button", { name: "Close Edit: CJK prompt", exact: true }).click();
     await expect(expanded).toHaveCount(0);
     await expect(prompt.locator("textarea")).toHaveValue("你好世界你好世界");
     await expect(prompt.locator("p", { hasText: /^約6トークン$/u })).toBeVisible();
@@ -11173,9 +11213,9 @@ test("mobile roleplay quick preset editor keeps marker and metadata controls com
 
     await markerSection.locator("[data-preset-section-toggle]").click();
     for (const selector of [
-      "[data-preset-section-role]",
-      "[data-preset-section-position]",
-      "[data-preset-section-group]",
+      '[id^="preset-section-role-"]',
+      '[id^="preset-section-position-"]',
+      '[id^="preset-section-group-"]',
     ]) {
       const control = markerSection.locator(selector);
       await expect(control).toBeVisible();
@@ -12205,9 +12245,13 @@ test("PocketTTS discovers server voices and uses its speech endpoint", async ({ 
     await openJobSettings(page, "voice");
     const ttsCard = ttsConfigCard(page);
     const serverVoiceSelect = ttsCard.getByLabel("PocketTTS server voice");
-    await expect(serverVoiceSelect.locator('option[value="AgentCobra.wav"]')).toHaveText(
-      "Agent Cobra (AgentCobra.wav)",
-    );
+    await serverVoiceSelect.click();
+    await expect(
+      page
+        .getByRole("dialog", { name: "PocketTTS server voice", exact: true })
+        .getByText("Agent Cobra (AgentCobra.wav)", { exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
 
     await ttsCard.getByText("Only read dialogues", { exact: true }).click();
     const dialoguePause = ttsCard.getByLabel("Pause between dialogues in seconds");
@@ -12442,18 +12486,17 @@ test("ElevenLabs exposes scrollable account voices for the shared voice and each
     await openJobSettings(page, "voice");
     const ttsCard = ttsConfigCard(page);
 
-    const allCharactersVoicePicker = ttsCard.getByRole("button", { name: "Shared Voice" });
+    // The voice and speaker lists are the shared Select (#9468): a combobox opening the shared picker window.
+    const allCharactersVoicePicker = ttsCard.getByRole("combobox", { name: "Shared Voice" });
     await allCharactersVoicePicker.click();
-    const voiceList = page.getByTestId("tts-voice-options");
-    await expect(voiceList.getByRole("option")).toHaveCount(49);
-    await expect(voiceList.getByText("Custom Voice 48 (voice-48)", { exact: true })).toBeAttached();
-    await expect(voiceList).toHaveCSS("overflow-y", "scroll");
-    expect(
-      await voiceList.evaluate((element) => ({
-        scrollable: element.scrollHeight > element.clientHeight,
-        gutter: getComputedStyle(element).scrollbarGutter,
-      })),
-    ).toEqual({ scrollable: true, gutter: "stable" });
+    const voiceWindow = page.getByRole("dialog", { name: /^Shared voice$/iu });
+    const voiceList = voiceWindow.locator("[data-picker-list]");
+    // The 48 account voices and the "none" row.
+    await expect(voiceWindow.locator("[data-pick-row]")).toHaveCount(49);
+    await expect(voiceWindow.getByText("Custom Voice 48 (voice-48)", { exact: true })).toBeAttached();
+    expect(await voiceList.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    // Long lists get the search box, which also finds a voice by the metadata it doesn't show.
+    await expect(voiceWindow.getByRole("searchbox")).toBeVisible();
 
     await page.keyboard.press("Escape");
     await expect(allCharactersVoicePicker).toBeFocused();
@@ -12461,15 +12504,14 @@ test("ElevenLabs exposes scrollable account voices for the shared voice and each
     await expect(refreshButton).toBeVisible();
     await ttsCard.getByRole("button", { name: "Add voice" }).click();
 
-    const characterPicker = ttsCard.getByRole("button", { name: "Select character or persona" });
+    const characterPicker = ttsCard.getByRole("combobox", { name: "Select character or persona" });
     await characterPicker.click();
-    const characterList = page.getByTestId("tts-character-options");
+    const characterList = page.getByRole("dialog", { name: "Select character or persona", exact: true });
     await expect(characterList).toBeVisible();
-    await expect(characterList).toHaveCSS("overflow-y", "scroll");
-    await expect(characterList.locator("xpath=../..")).toHaveCSS("position", "fixed");
+    await expect(characterList).toHaveCSS("position", "fixed");
     const savesBeforeAssignment = saveCount;
     const fetchesBeforeAssignment = voiceFetchCount;
-    await characterList.getByRole("option", { name: characterName, exact: true }).click();
+    await characterList.locator(`[data-pick-row][title="${characterName}"]`).click();
     await expect(characterPicker).toBeFocused();
     await characterPicker.click();
     await page.keyboard.press("Escape");
@@ -12482,17 +12524,16 @@ test("ElevenLabs exposes scrollable account voices for the shared voice and each
     await expect.poll(() => saveCount, { timeout: 5_000 }).toBeGreaterThan(savesBeforeAssignment);
     await expect.poll(() => voiceFetchCount, { timeout: 5_000 }).toBeGreaterThan(fetchesBeforeAssignment);
 
-    const characterVoicePicker = ttsCard.getByRole("button", { name: /^Voice for / });
+    const characterVoicePicker = ttsCard.getByRole("combobox", { name: /^Voice for / });
     const characterVoiceTriggerBox = await characterVoicePicker.boundingBox();
     await characterVoicePicker.click();
-    const characterVoiceList = page.getByTestId("tts-voice-options");
-    const characterVoiceMenuBox = await characterVoiceList.locator("xpath=../..").boundingBox();
+    const characterVoiceList = page.getByRole("dialog", { name: /^Voice for / });
+    await expect(characterVoiceList).toBeVisible();
+    const characterVoiceMenuBox = await characterVoiceList.boundingBox();
     expect(characterVoiceTriggerBox).not.toBeNull();
     expect(characterVoiceMenuBox).not.toBeNull();
-    // The compact voice menu keeps its 352px reading width and is never narrower than its trigger. In the old side
-    // panel page that made it outgrow the trigger by 40px or more; the Add window that holds the card since #8678
-    // gives the trigger itself more room than that.
-    expect(characterVoiceMenuBox!.width).toBeGreaterThanOrEqual(Math.max(352, characterVoiceTriggerBox!.width) - 0.5);
+    // The shared picker hugs its rows (#9468), never narrower than its trigger.
+    expect(characterVoiceMenuBox!.width).toBeGreaterThanOrEqual(characterVoiceTriggerBox!.width - 0.5);
     await page.keyboard.press("Escape");
     await expect(characterVoicePicker).toBeFocused();
 
@@ -12766,7 +12807,8 @@ test(
           .filter((center): center is number => center !== null),
       );
       const spacings = iconCenters.slice(1).map((center, index) => center - iconCenters[index]!);
-      expect(iconCenters.length).toBeGreaterThan(2);
+      // Home and More: Chats moved into the More menu on a phone.
+      expect(iconCenters.length).toBeGreaterThan(1);
       expect(spacings.every((spacing) => spacing >= 36)).toBe(true);
     }
 
@@ -12780,9 +12822,7 @@ test(
       '[data-tour="panel-agents"]',
       '[data-tour="panel-settings"]',
     ]) {
-      const panel = selector.match(/panel-([a-z]+)/)?.[1];
-      if (panel) await clickTopbarPanel(page, panel);
-      else await page.locator(selector).click();
+      await clickTopbarPanel(page, selector.match(/panel-([a-z]+)/)?.[1] ?? "chats");
       await expect(page.locator('[data-component="TopBar"]')).toBeVisible();
       if (selector === '[data-tour="panel-characters"]') {
         await expect(page.locator('[data-component="RightPanelHeaderIcon"]')).toHaveClass(
@@ -12805,7 +12845,7 @@ test("every sidebar explains itself with a help tip next to its title", async ({
   await serveEmptyModelLists(page);
   await page.goto("/");
   await expect(page.locator('[data-component="TopBar"]')).toBeVisible();
-  await page.locator('[data-tour="sidebar-toggle"]').click();
+  await clickTopbarChats(page);
   await expectSidebarHelp(
     page,
     page.locator('[data-component="ChatSidebar"] .mari-sidebar-header'),
@@ -13512,6 +13552,11 @@ test("Professor Mari introduces Characters and Personas in topbar order without 
   await expect(page.getByRole("heading", { name: "Welcome to Marinara Engine!", exact: true })).toBeVisible();
 
   const next = page.getByRole("button", { name: "Next", exact: true });
+  // The tour opens with Chats and its three modes, then the topbar panels (#9492).
+  for (const title of ["Chats", "Conversation Mode", "Roleplay Mode", "Game Mode"]) {
+    await next.click();
+    await expect(page.locator("h3").filter({ hasText: new RegExp(`^${title}$`) })).toBeVisible();
+  }
   await next.click();
   await expect(page.locator("h3").filter({ hasText: /^Characters$/ })).toBeVisible();
   await expect(page.locator("h3").filter({ hasText: /^Browser$/ })).toHaveCount(0);
@@ -13527,7 +13572,12 @@ test("Professor Mari replaces the Noodle tour with highlighted Home guidance", a
   await expect(page.getByRole("heading", { name: "Welcome to Marinara Engine!", exact: true })).toBeVisible();
 
   const next = page.getByRole("button", { name: "Next", exact: true });
+  // Chats and its three modes come first since the one sidebar (#9492).
   const stepsBeforeHome = [
+    "Chats",
+    "Conversation Mode",
+    "Roleplay Mode",
+    "Game Mode",
     "Characters",
     "Personas",
     "Lorebooks",
@@ -13535,10 +13585,6 @@ test("Professor Mari replaces the Noodle tour with highlighted Home guidance", a
     "Connections",
     "Agents",
     "Settings",
-    "Chats",
-    "Conversation Mode",
-    "Roleplay Mode",
-    "Game Mode",
     "Home: Your Story Hub",
   ];
   for (const title of stepsBeforeHome) {
@@ -13698,7 +13744,8 @@ test("custom Agent character cards are created only after approval", async ({ pa
 
     const modal = page.getByRole("dialog");
     await expect(modal.getByText("Review Character Card", { exact: true })).toBeVisible();
-    expect(await modal.locator("textarea").inputValue()).toContain(name);
+    // The modal fills the proposal one render after its title shows, so wait for the text rather than read it once.
+    await expect(modal.getByRole("textbox", { name: "Proposed Text" })).toHaveValue(new RegExp(name, "u"));
     await modal.getByRole("button", { name: "Apply update", exact: true }).click();
     await expect(modal).toBeHidden();
 
@@ -13983,10 +14030,9 @@ test("custom generation parameters become reusable chat controls", async ({ page
 
     await minPInput.fill("0,35");
     await minPInput.blur();
-    const minPSendToggle = drawer.getByRole("checkbox", { name: "Send Min P parameter" });
-    const minPSendToggleId = await minPSendToggle.getAttribute("id");
-    expect(minPSendToggleId).toBeTruthy();
-    await drawer.locator(`label[for="${minPSendToggleId}"]`).click();
+    // The shared Switch is a button named by its aria-label, with no <label> of its own.
+    const minPSendToggle = drawer.getByRole("switch", { name: "Send Min P parameter" });
+    await minPSendToggle.click();
     await expect(minPSendToggle).toBeChecked();
   } finally {
     await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
@@ -14351,12 +14397,22 @@ test("UI language selection downloads packs on demand and persists across reload
   });
   await languageSelect.click();
   for (const locale of ["en", "ar", "de", "es", "fr", "hi", "ja", "ko", "pl", "pt-BR", "ru", "zh-Hans"]) {
-    await expect(page.locator(`[role="option"][id="settings-control-language-select-list-${locale}"]`)).toHaveCount(1);
+    await expect(uiLanguageRow(page, locale)).toHaveCount(1);
   }
 
-  // The open picker moves focus to its search box on the next frame, and only the picker handles Escape. A slow
-  // page (CI run 42029653525) took the key on the trigger instead, so the next trigger click closed the picker.
-  await expect(page.getByRole("combobox", { name: "Search languages", exact: true })).toBeFocused();
+  // The open picker takes focus on the next frame, and only the picker handles Escape. A slow page (CI run
+  // 42029653525) took the key on the trigger instead, so the next trigger click closed the picker. A computer
+  // focuses the search box; a phone's sheet focuses its Close button, not the search box, so the software keyboard
+  // stays down.
+  const languagePickerName = (await languageSelect.getAttribute("aria-label")) ?? "";
+  const languagePicker = page.getByRole("dialog", { name: languagePickerName, exact: true });
+  if (testInfo.project.name.includes("mobile")) {
+    await expect(
+      languagePicker.getByRole("button", { name: `Close ${languagePickerName}`, exact: true }),
+    ).toBeFocused();
+  } else {
+    await expect(page.getByRole("searchbox", { name: "Search…", exact: true })).toBeFocused();
+  }
   await page.keyboard.press("Escape");
   await expect(languageSelect).toHaveAttribute("aria-expanded", "false");
   await selectUILanguage(page, "pl");
@@ -14920,9 +14976,9 @@ test("Chub NSFW search uses filtered totals and spaced pagination", async ({ pag
   const library = page.locator('[data-component="BotBrowserView"]');
   await expect(library.getByText("96 cards from ChubAI", { exact: true })).toBeVisible();
   const pageSelector = library.getByRole("combobox", { name: "Page", exact: true });
-  await expect(pageSelector).toHaveValue("1");
-  await pageSelector.selectOption("2");
-  await expect(pageSelector).toHaveValue("2");
+  await expect(pageSelector).toHaveAttribute("data-value", "1");
+  await chooseOption(page, pageSelector, "2");
+  await expect(pageSelector).toHaveAttribute("data-value", "2");
   await expect.poll(() => observedSearches.some((search) => search.query === "" && search.page === "2")).toBe(true);
 
   await library.getByRole("checkbox", { name: "NSFW", exact: true }).check();
@@ -15127,6 +15183,20 @@ test("downloadable agent catalog is usable on desktop and mobile", async ({ page
   await page.route("**/api/capability-packages/agents", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
+  await page.route("**/api/capability-packages/uno/documentation?*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        packageId: "uno",
+        guideId: "overview",
+        title: "Overview",
+        topics: [{ id: "overview", title: "Overview" }],
+        status: "available",
+        content: "# UNO\n\nHow to play UNO.",
+      }),
+    });
+  });
   await page.route("**/api/agents", async (route) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
@@ -15216,8 +15286,13 @@ test("downloadable agent catalog is usable on desktop and mobile", async ({ page
   const facts = catalogView.locator("dl");
   await expect(facts.locator("div", { hasText: "Works in" }).getByText("Conversation", { exact: true })).toBeVisible();
   await expect(facts.locator("div", { hasText: "Needs Engine" }).getByText("2.3.0 or newer")).toBeVisible();
-  const documentationLink = catalogView.getByRole("link", { name: "Read how this agent works" });
-  await expect(documentationLink).toHaveAttribute("href", "https://github.com/Pasta-Devs/Marinara-Agents#uno");
+  // #9783 opens the agent's guide in the documentation window instead of linking out; agent-package-docs.e2e.ts
+  // covers the reader itself.
+  await catalogView.getByRole("button", { name: "Read how this agent works" }).click();
+  const guide = page.getByRole("dialog", { name: "UNO guides", exact: true });
+  await expect(guide.getByText("How to play UNO.", { exact: true })).toBeVisible();
+  await guide.getByRole("button", { name: "Close UNO guides", exact: true }).click();
+  await expect(guide).toBeHidden();
   // #8494 put the install action (Get) in the page header and the documentation link in About as a text
   // link, so the two no longer share one button style.
   await expect(catalogView.getByRole("button", { name: "Get UNO", exact: true })).toBeVisible();
@@ -15542,7 +15617,7 @@ test("Music Player stays unavailable until Music DJ is installed", async ({ page
   const musicPlayer = page.locator('[data-component^="SpotifyMiniPlayer."]');
   await expect(musicPlayer).toHaveCount(0);
   let musicPlayerRow = await openMusicPlayerSetting();
-  const musicPlayerToggle = musicPlayerRow.locator('input[type="checkbox"]');
+  const musicPlayerToggle = musicPlayerRow.locator('[role="switch"]');
   await expect(musicPlayerToggle).toHaveCount(1);
   await expect(musicPlayerToggle).toBeDisabled();
   await expect(musicPlayerToggle).not.toBeChecked();
@@ -15564,7 +15639,7 @@ test("Music Player stays unavailable until Music DJ is installed", async ({ page
   await expect(installedToast).toHaveCount(0);
 
   musicPlayerRow = await openMusicPlayerSetting();
-  const installedMusicPlayerToggle = musicPlayerRow.locator('input[type="checkbox"]');
+  const installedMusicPlayerToggle = musicPlayerRow.locator('[role="switch"]');
   await expect(installedMusicPlayerToggle).toBeEnabled();
   await expect(installedMusicPlayerToggle).toBeChecked();
   await musicPlayerRow.getByText("Music Player", { exact: true }).click();
@@ -15679,16 +15754,15 @@ test("Connections exposes Local Whisper only while Conversation Calls is install
     await expect(speechModel).toBeVisible();
     await expect(dictation.getByRole("button", { name: "Download Whisper" })).toBeVisible();
     if (testInfo.project.name.includes("mobile")) {
-      const speechSelect = dictation
-        .locator("select")
-        .filter({ visible: true, has: page.locator('option[value="whisper_tiny"]') });
+      const speechSelect = dictation.getByRole("combobox").filter({ visible: true });
       await expect(speechSelect).toBeVisible();
       const spacing = await speechSelect.evaluate((element) => {
         const style = getComputedStyle(element);
         return { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight) };
       });
       expect(spacing.left).toBeGreaterThanOrEqual(8);
-      expect(spacing.right).toBeGreaterThanOrEqual(24);
+      // The arrow is a flex sibling of the text in the shared Select, so the field no longer reserves room for an overlay.
+      expect(spacing.right).toBeGreaterThanOrEqual(8);
       await speechSelect.scrollIntoViewIfNeeded();
       await testInfo.attach(`mobile-whisper-spacing-${testInfo.project.name}.png`, {
         body: await page.screenshot(),
@@ -16378,13 +16452,17 @@ test("Conversation setup commands follow the installed agent library", async ({ 
   });
 
   const openAutomationStep = async () => {
-    const newConversationButton = page.getByLabel("New Conversation", { exact: true });
+    // A closed sidebar keeps Chats mounted under aria-hidden (#9492), where a role query does not find it. Read it once
+    // the shell has drawn, or a sidebar a reload restores open reads as closed and the toggle closes it.
+    const newConversationButton = page.getByRole("button", { name: "New Conversation", exact: true });
+    await expect(page.locator('[data-component="TopBar"]')).toBeVisible();
     if (!(await newConversationButton.isVisible())) {
-      await page.locator('[data-tour="sidebar-toggle"]').click();
+      await clickTopbarChats(page);
     }
     await expect(newConversationButton).toBeVisible();
+    // The chat modes are the shared Tabs (#9455).
     const conversationModeButton = page.locator('[data-tour="chat-mode-conversation"]');
-    if ((await conversationModeButton.getAttribute("aria-pressed")) !== "true") {
+    if ((await conversationModeButton.getAttribute("aria-selected")) !== "true") {
       await conversationModeButton.click();
     }
     const chatCreated = page.waitForResponse(
@@ -16408,7 +16486,7 @@ test("Conversation setup commands follow the installed agent library", async ({ 
     await nextButton.click();
     await nextButton.click();
     await expect(page.getByRole("heading", { name: "Automation", exact: true })).toBeVisible();
-    const commandsToggle = page.getByRole("button", { name: /^Commands\b/u });
+    const commandsToggle = page.getByRole("switch", { name: /^Commands\b/u });
     await expect(commandsToggle).toBeVisible();
     await commandsToggle.click();
     await expect(page.getByText("Schedule Updates", { exact: true })).toBeVisible();
@@ -16722,12 +16800,19 @@ test("Conversation Chat Settings can attach and retain custom agents", async ({ 
     await expect(addDialog.getByRole("heading", { name: `Add ${agentName}` })).toBeVisible();
     await addDialog.getByRole("button", { name: "Add agent", exact: true }).click();
     await expect.poll(readAgentState).toEqual({ enabled: true, active: true });
+    // The server saves before the page hears back. The window closes after that and steps its history entry back,
+    // and a reload sent before that step lands is cancelled by it, so it never loads (#9842). The step has landed once
+    // the current entry is no longer the one the window pushed for the back button (back-navigation.ts).
+    await expect(addDialog.getByRole("heading", { name: `Add ${agentName}` })).toBeHidden();
+    await page.waitForFunction(() => (history.state as { marinaraOverlay?: unknown } | null)?.marinaraOverlay !== true);
 
     await page.reload();
     await page.getByRole("button", { name: "Chat Settings" }).click();
     const reloadedDrawer = page.locator(".mari-chat-settings-drawer");
     await openAgentsSection(reloadedDrawer);
-    await expect(reloadedDrawer.getByText(agentName, { exact: true }).first()).toBeVisible();
+    await expect(
+      reloadedDrawer.locator('[data-drawer="conversation-agents"]').getByText(agentName, { exact: true }).first(),
+    ).toBeVisible();
     const customAgentSection = reloadedDrawer.getByRole("button", { name: "Collapse Custom Agents" });
     await expect(customAgentSection).toHaveAttribute("aria-expanded", "true");
     await customAgentSection.click();
@@ -17002,7 +17087,7 @@ test("Conversation Chat Settings exposes and persists Long-Term Memory activatio
     const drawer = page.locator(".mari-chat-settings-drawer");
     await openAgentsSection(drawer);
     const agentsSection = drawer.locator('[data-chat-settings-section="conversation-agents"]');
-    const toggle = agentsSection.getByRole("checkbox", { name: /^Long-Term Memory/ });
+    const toggle = agentsSection.getByRole("switch", { name: /^Long-Term Memory/ });
     await expect(toggle).toBeVisible();
     await expect(toggle).not.toBeChecked();
     const calls = drawer.locator("marinara-capability-conversation-calls");
@@ -17026,7 +17111,7 @@ test("Conversation Chat Settings exposes and persists Long-Term Memory activatio
     const reloadedDrawer = page.locator(".mari-chat-settings-drawer");
     await openAgentsSection(reloadedDrawer);
     const reloadedAgentsSection = reloadedDrawer.locator('[data-chat-settings-section="conversation-agents"]');
-    const reloadedToggle = reloadedAgentsSection.getByRole("checkbox", { name: /^Long-Term Memory/ });
+    const reloadedToggle = reloadedAgentsSection.getByRole("switch", { name: /^Long-Term Memory/ });
     await expect(reloadedToggle).toBeChecked();
     const reloadedToggleId = await reloadedToggle.getAttribute("id");
     expect(reloadedToggleId).toBeTruthy();
@@ -17305,7 +17390,7 @@ test("chat settings survive a stale autonomous-unread echo", async ({ page, requ
     if ((await agentsSection.getAttribute("aria-expanded")) !== "true") await agentsSection.click();
 
     const directorCard = drawer.locator(`#chat-settings-agent-menu-${chat.id}-director`);
-    const secretPlotToggle = directorCard.getByRole("checkbox", { name: "Secret Plot" });
+    const secretPlotToggle = directorCard.getByRole("switch", { name: "Secret Plot" });
     const intervalInput = directorCard.locator("label").filter({ hasText: "Run Interval" }).locator("input");
 
     await expect(secretPlotToggle).not.toBeChecked();
@@ -17653,8 +17738,8 @@ test("Illustrator and Storyboard keep separate visual settings cards while agent
     const gameStoryboardCard = drawer.locator('[data-chat-agent-entry="storyboard"]');
     const featureToggles = gameIllustratorCard.locator('[data-agent-settings-feature-toggles="illustrator"]');
     const storyboardFeatureToggles = gameStoryboardCard.locator('[data-agent-settings-feature-toggles="storyboard"]');
-    const sceneVideosToggle = featureToggles.getByRole("checkbox", { name: /Enable Scene Videos/ });
-    const storyboardsToggle = storyboardFeatureToggles.getByRole("checkbox", { name: /Enable Storyboards/ });
+    const sceneVideosToggle = featureToggles.getByRole("switch", { name: /Enable Scene Videos/ });
+    const storyboardsToggle = storyboardFeatureToggles.getByRole("switch", { name: /Enable Storyboards/ });
     await expect(gameIllustratorCard).toBeVisible();
     await expect(gameStoryboardCard).toBeVisible();
     await expect(sceneVideosToggle).not.toBeChecked();
@@ -17664,9 +17749,10 @@ test("Illustrator and Storyboard keep separate visual settings cards while agent
     await expect(storyboardsSubsection).toBeVisible();
     await expect(storyboardsSubsection.getByRole("heading", { name: "Storyboards" })).toBeVisible();
     await expect(
-      storyboardsSubsection.getByRole("checkbox", { name: /Automatic Storyboard Illustrations/ }),
+      storyboardsSubsection.getByRole("switch", { name: /Automatic Storyboard Illustrations/ }),
     ).toBeChecked();
-    const automaticAnimationsToggle = storyboardsSubsection.getByRole("checkbox", {
+    // Both automatic Storyboard settings are the shared agent switches.
+    const automaticAnimationsToggle = storyboardsSubsection.getByRole("switch", {
       name: /Automatic Storyboard Animations/,
     });
     await expect(automaticAnimationsToggle).not.toBeChecked();
@@ -18080,7 +18166,7 @@ test("Roleplay setup agent category headers never cover agent rows while scrolli
 
   try {
     await page.goto("/");
-    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await clickTopbarChats(page);
     await page.locator('[data-tour="chat-mode-roleplay"]').click();
     await page.getByLabel("New Roleplay", { exact: true }).click();
     const connectionGate = page.getByRole("heading", { name: "Set Up Roleplay", exact: true });
@@ -18204,7 +18290,8 @@ test("desktop resource editors open beside their source sidebars", async ({ page
     for (const resource of resources) {
       await clickTopbarPanel(page, resource.panel);
       await expect(resourceSidebar).toBeVisible();
-      await expect(centerContent).toHaveAttribute("data-center-compact", "true");
+      // Chats and the panels share one sidebar (#9492): the panel takes Chats' place there.
+      await expect(chatSidebar).toHaveAttribute("aria-hidden", "true");
       if (resource.panel === "connections") {
         await openConnectionsPanelModel(resourceSidebar, resource.name);
         // A model opens in its own window over the page, not in the center editor area.
@@ -18222,7 +18309,6 @@ test("desktop resource editors open beside their source sidebars", async ({ page
       const editor = centerContent.locator(".mari-editor-shell");
       await expect(editor).toBeVisible();
       await expect(resourceSidebar).toBeVisible();
-      await expect(chatSidebar).toBeVisible();
       await expect(resourceSidebar.getByText(resource.name, { exact: true }).first()).toBeVisible();
 
       await editor.locator(".mari-editor-header .mari-editor-action").first().click();
@@ -19241,12 +19327,12 @@ test("Lorebook vectorization saves pending eligibility settings first", async ({
     await page.goto("/");
     await clickTopbarPanel(page, "lorebooks");
     await page.getByText(lorebookName, { exact: true }).click();
-    await page.getByRole("checkbox", { name: "Enable lorebook vectors" }).evaluate((element) => {
+    await page.getByRole("switch", { name: "Enable lorebook vectors" }).evaluate((element) => {
       (element as HTMLInputElement).click();
     });
 
     const vectorPanel = page.locator(".mari-editor-panel").filter({ hasText: "Semantic search (embeddings)" });
-    await vectorPanel.locator("select").selectOption(connection.id);
+    await chooseConnection(page, vectorPanel.getByRole("button", { name: /^Embedding connection/ }), connectionId!);
     const vectorizeButton = vectorPanel.getByRole("button", { name: "Vectorize 1 missing", exact: true });
     const firstVectorizeAttempt = vectorizeButton.click();
     await firstSaveStarted.promise;
@@ -19329,10 +19415,10 @@ test("Lorebook Save keeps Overview stable while the updated detail cache settles
     await page.getByText(name, { exact: true }).click();
     await expect(page.getByRole("heading", { name })).toBeVisible();
 
-    await page.getByRole("checkbox", { name: "Disable global lorebook" }).evaluate((element) => {
+    await page.getByRole("switch", { name: "Disable global lorebook" }).evaluate((element) => {
       (element as HTMLInputElement).click();
     });
-    const disabledGlobalSwitch = page.getByRole("checkbox", { name: "Enable global lorebook" });
+    const disabledGlobalSwitch = page.getByRole("switch", { name: "Enable global lorebook" });
     await expect(disabledGlobalSwitch).not.toBeChecked();
 
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -19498,11 +19584,11 @@ test("selected Lorebook entries mirror safe edits and choose a move destination 
       .toEqual([true, true]);
 
     await firstEntryRow.getByRole("button", { name: "Expand entry", exact: true }).click();
-    await firstEntryRow
-      .getByText("Role", { exact: true })
-      .locator("..")
-      .getByRole("combobox")
-      .selectOption("assistant");
+    await chooseOption(
+      page,
+      firstEntryRow.getByText("Role", { exact: true }).locator("..").getByRole("combobox"),
+      "Assistant",
+    );
     const descriptionField = firstEntryRow.locator("textarea").first();
     await descriptionField.fill("Only the first description changes.");
     await descriptionField.blur();
@@ -19550,7 +19636,11 @@ test("selected Lorebook entries mirror safe edits and choose a move destination 
     await moveButton.click();
     const moveDialog = page.getByRole("dialog", { name: "Move Lorebook Entries", exact: true });
     await expect(moveDialog).toBeVisible();
-    await moveDialog.getByLabel("Destination lorebook", { exact: true }).selectOption(targetLorebook.id);
+    await chooseOption(
+      page,
+      moveDialog.getByRole("combobox", { name: "Destination lorebook", exact: true }),
+      targetName,
+    );
     await moveDialog.getByRole("button", { name: "Move entries", exact: true }).click();
     await expect(moveDialog).toBeHidden();
     await expect
@@ -19897,11 +19987,14 @@ test("Settings profile import reuses its preview upload and skips one invalid as
 
     const confirmation = page.getByRole("dialog", { name: "Import Profile" });
     await expect(confirmation).toContainText("Found: 2 files");
+    await expect(confirmation).toContainText("A safety copy is saved first");
     await confirmation.getByRole("button", { name: "Import", exact: true }).click();
 
     const status = page.locator('[role="status"][aria-live="polite"]');
     await expect(status).toContainText("Profile import complete with warnings");
     await expect(status).toContainText("game-assets/sprites/.native");
+    // The import saved a safety copy first, so the way back is offered right away.
+    await expect(page.getByRole("button", { name: "Undo Last Import", exact: true })).toBeVisible();
     await expect.poll(() => importRequests.length).toBe(2);
     expect(importRequests[0]!.bodyBytes).toBeGreaterThan(0);
     expect(importRequests[0]!.previewToken).toBeUndefined();
@@ -20078,7 +20171,8 @@ test("Home Community and clock widgets are useful, timezone-aware, and optional"
 
   await openHomeBookmark(page, "Widgets");
   const widgetManager = page.getByRole("dialog", { name: "Home Widgets" });
-  await expect(widgetManager.getByRole("switch")).toHaveCount(10);
+  // Ten widget rows and the Show URL bar setting, which became a switch with the shared Switch.
+  await expect(widgetManager.getByRole("switch")).toHaveCount(11);
   for (const label of [
     "Your guide — Professor Mari",
     "Continue chatting — Recent chats",
@@ -20813,7 +20907,7 @@ test("Home achievements preview the latest unlock and nearest measurable goal", 
   await page.keyboard.press("Escape");
 
   await clickTopbarPanel(page, "settings");
-  const achievementsToggle = page.getByRole("checkbox", { name: "Achievements", exact: true });
+  const achievementsToggle = page.getByRole("switch", { name: "Achievements", exact: true });
   await expect(achievementsToggle).toBeChecked();
   const achievementsToggleId = await achievementsToggle.getAttribute("id");
   expect(achievementsToggleId).toBeTruthy();
@@ -21054,7 +21148,8 @@ test("home browser hub scales cleanly and opens FAQ as a bookmark window", async
   await openHomeBookmark(page, "Widgets");
   const widgetManager = page.getByRole("dialog", { name: "Home Widgets" });
   await expect(widgetManager).toBeVisible();
-  await expect(widgetManager.getByRole("switch")).toHaveCount(10);
+  // Ten widget rows and the Show URL bar setting, which became a switch with the shared Switch.
+  await expect(widgetManager.getByRole("switch")).toHaveCount(11);
   await activateControl(widgetManager.getByRole("switch", { name: "Hide Your shelf — Achievements" }), testInfo);
   await expect(page.locator('[data-home-widget-id="achievements"]')).toHaveCount(0);
   await expect
@@ -21754,7 +21849,7 @@ test("chat mode tabs and new-chat actions stay reachable", { tag: "@smoke" }, as
   try {
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("data-marinara-accent-animation");
-    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await clickTopbarChats(page);
     const sidebar = page.locator('[data-component="ChatSidebar"]');
     await expect(sidebar).toBeVisible();
 
@@ -21809,7 +21904,7 @@ test("with no connection, new-chat opens Add connection directly for every mode"
   for (const mode of modes) {
     const sidebar = page.locator('[data-component="ChatSidebar"]');
     const sidebarToggle = page.locator('[data-tour="sidebar-toggle"]');
-    if ((await sidebarToggle.getAttribute("aria-pressed")) !== "true") await sidebarToggle.click();
+    if ((await sidebarToggle.getAttribute("aria-pressed")) !== "true") await clickTopbarChats(page);
     await expect(sidebarToggle).toHaveAttribute("aria-pressed", "true");
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toBeInViewport();
@@ -21854,7 +21949,7 @@ test("renamed Roleplay branches keep their chat name in the Chats sidebar and se
     expect(metadataResponse.ok(), await metadataResponse.text()).toBeTruthy();
 
     await page.goto("/");
-    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await clickTopbarChats(page);
     const sidebar = page.locator('[data-component="ChatSidebar"]');
     await expect(sidebar).toBeVisible();
     await sidebar.locator('[data-tour="chat-mode-roleplay"]').click();
@@ -22018,15 +22113,25 @@ test("memory recall modal accepts clicks from chat settings", async ({ page }, t
   const drawer = page.locator(".mari-chat-settings-drawer");
   await expect(drawer.getByRole("heading", { name: "Chat Settings" })).toBeVisible();
   await drawer.getByText("Memory Recall", { exact: true }).click();
-  const memoryRecallSwitch = drawer.getByRole("checkbox", { name: "Enable Memory Recall" });
-  const memoryRecallTrack = memoryRecallSwitch.locator("xpath=following-sibling::*[@data-settings-switch-track][1]");
+  // The shared Switch is its own track, with the thumb as its one span.
+  const memoryRecallSwitch = drawer.getByRole("switch", { name: "Enable Memory Recall" });
   await expect(memoryRecallSwitch).toBeChecked();
-  await memoryRecallTrack.click();
+  await memoryRecallSwitch.click();
   await expect(memoryRecallSwitch).not.toBeChecked();
-  await expect(memoryRecallTrack).toHaveClass(/bg-\[var\(--border\)\]/u);
+  await expect(memoryRecallSwitch).not.toHaveClass(/mari-chat-option-switch--active/u);
+  // Off, the track takes the switch's off colour, not the accent.
+  const offTrack = await memoryRecallSwitch.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--marinara-chat-option-switch-off)";
+    element.parentElement!.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await expect(memoryRecallSwitch).toHaveCSS("background-color", offTrack);
   const [trackBox, thumbBox] = await Promise.all([
-    memoryRecallTrack.boundingBox(),
-    memoryRecallTrack.locator("[data-settings-switch-thumb]").boundingBox(),
+    memoryRecallSwitch.boundingBox(),
+    memoryRecallSwitch.locator(":scope > span").boundingBox(),
   ]);
   expect(trackBox).not.toBeNull();
   expect(thumbBox).not.toBeNull();
@@ -22290,7 +22395,11 @@ test("mobile Load More stays reachable beside the collapsed Echo Chamber", async
   }
 });
 
-test("chat image preview allows native mobile pinch zoom", async ({ page, request, browserName }, testInfo) => {
+test("chat image preview zooms the picture with a two-finger pinch", async ({
+  page,
+  request,
+  browserName,
+}, testInfo) => {
   test.skip(!testInfo.project.name.includes("mobile"), "Native pinch zoom applies to touch viewports.");
   const response = await request.post("/api/chats", {
     data: { name: "Chat image pinch zoom", mode: "roleplay", characterIds: [] },
@@ -22346,11 +22455,11 @@ test("chat image preview allows native mobile pinch zoom", async ({ page, reques
         await page.evaluate(() => new Promise(requestAnimationFrame));
       }
       await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeGreaterThan(1.5);
+      // The shared ImageViewer (#9455) zooms the picture itself, so the page keeps its scale.
+      await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(before!.width * 1.5);
+      expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(1);
       await expect(page.locator("html")).not.toHaveAttribute("data-mari-software-keyboard-open");
-      expect((await image.boundingBox())!.width).toBeCloseTo(before!.width, 0);
-      await testInfo.attach("chat-image-native-pinch.png", { body: await page.screenshot(), contentType: "image/png" });
-      await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+      await testInfo.attach("chat-image-pinch.png", { body: await page.screenshot(), contentType: "image/png" });
       await session.detach();
     }
     // Playwright WebKit cannot drive a native two-finger pinch; device verification remains separate.
@@ -22610,6 +22719,72 @@ test("iPhone chat menus stay in the visual viewport while editing", async ({ pag
     await expect(summaryPanel).toBeVisible();
   } finally {
     await page.request.delete(`/api/chats/${chat.id}?force=true`).catch(() => undefined);
+  }
+});
+
+// #9768: the pill sits in the transcript's sticky header, so a transcript scroll must not close its panel.
+test("Conversation Presence stays open while the transcript scrolls under its pill", async ({ page }) => {
+  const characterResponse = await page.request.post("/api/characters", {
+    data: { data: { name: "Scrolling Presence" } },
+  });
+  expect(characterResponse.ok()).toBeTruthy();
+  const characterId = ((await characterResponse.json()) as { id: string }).id;
+  let chatId: string | null = null;
+  try {
+    const chatResponse = await page.request.post("/api/chats", {
+      data: { name: "Presence Transcript Scroll", mode: "conversation", characterIds: [characterId] },
+    });
+    expect(chatResponse.ok()).toBeTruthy();
+    chatId = ((await chatResponse.json()) as { id: string }).id;
+    for (let index = 0; index < 24; index += 1) {
+      const messageResponse = await page.request.post(`/api/chats/${chatId}/messages`, {
+        data:
+          index % 2 === 0
+            ? { role: "user", content: `Shell note ${index}` }
+            : { role: "assistant", characterId, content: `Tide note ${index}` },
+      });
+      expect(messageResponse.ok()).toBeTruthy();
+    }
+
+    await prepareFreshClient(page);
+    await page.addInitScript((activeChatId) => {
+      localStorage.setItem("marinara-active-chat-id", activeChatId);
+    }, chatId);
+    await page.goto("/");
+    await expect(page.getByText("Tide note 23", { exact: true })).toBeVisible();
+
+    const pill = page.locator('[data-chat-mode="conversation"] [data-chat-help="identity"]');
+    const transcript = page.locator('[data-chat-mode="conversation"] [data-chat-scroll]');
+    const presencePanel = page
+      .locator("body > [data-chat-floating-panel]")
+      .filter({ hasText: "Conversation Presence" });
+    const scrollTranscriptBy = (distance: number) =>
+      transcript.evaluate(async (element, delta) => {
+        const before = element.scrollTop;
+        element.scrollTop = Math.max(0, before - delta);
+        // Let the scroll event and any close it causes render before checking.
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return before - element.scrollTop;
+      }, distance);
+
+    await pill.click();
+    await expect(presencePanel).toBeVisible();
+    const pillBox = await pill.boundingBox();
+    expect(await scrollTranscriptBy(240)).toBeGreaterThan(0);
+    expect(await pill.boundingBox()).toEqual(pillBox);
+    await expect(presencePanel).toBeVisible();
+
+    // A panel whose pill did move still closes, so it never floats away from it.
+    await pill.evaluate((element) => {
+      (element as HTMLElement).style.transition = "none";
+      (element as HTMLElement).style.translate = "0 48px";
+    });
+    expect(await scrollTranscriptBy(40)).toBeGreaterThan(0);
+    await expect(presencePanel).toHaveCount(0);
+  } finally {
+    if (chatId) await page.request.delete(`/api/chats/${chatId}?force=true`).catch(() => undefined);
+    await page.request.delete(`/api/characters/${characterId}`).catch(() => undefined);
   }
 });
 
@@ -23141,6 +23316,18 @@ test("mobile chat composer follows the visual viewport above the software keyboa
     expect(iosComposerBox!.y).toBeGreaterThanOrEqual(iosFocusPageTop);
     expect(iosComposerBox!.y + iosComposerBox!.height).toBeLessThanOrEqual(iosFocusPageTop + 360);
 
+    // The persona sheet's name field takes focus while the sheet is still below the screen. WebKit
+    // scrolled the page to reveal it, so the whole app jumped up and slid back as the sheet rose.
+    await page.evaluate(() => {
+      const probeWindow = window as typeof window & { __mariPeakPageScroll: number };
+      probeWindow.__mariPeakPageScroll = document.documentElement.scrollTop;
+      document.addEventListener("scroll", () => {
+        probeWindow.__mariPeakPageScroll = Math.max(
+          probeWindow.__mariPeakPageScroll,
+          document.documentElement.scrollTop,
+        );
+      });
+    });
     await page.evaluate(async () => {
       const storePath = "/src/stores/ui.store.ts";
       const { useUIStore } = (await import(/* @vite-ignore */ storePath)) as {
@@ -23158,6 +23345,11 @@ test("mobile chat composer follows the visual viewport above the software keyboa
     await expect(personaModal).toBeVisible();
     await expect(personaNameInput).toBeFocused();
     await expect(personaModal).toHaveCSS("position", "absolute");
+    // Phone sheets slide up from below the screen (#8795): measure the sheet once it has landed.
+    await expect(personaModalPanel).toHaveCSS("transform", "none");
+    expect(
+      await page.evaluate(() => (window as typeof window & { __mariPeakPageScroll: number }).__mariPeakPageScroll),
+    ).toBe(0);
     const [personaModalBox, personaModalPanelBox] = await Promise.all([
       personaModal.boundingBox(),
       personaModalPanel.boundingBox(),
@@ -23390,27 +23582,149 @@ test("mobile chat composer follows the visual viewport above the software keyboa
   }
 });
 
-test("page backing keeps the app running when the browser refuses canvas reads", async ({ page }) => {
-  // WebKit throws InvalidStateError from getImageData under memory pressure (#7241).
+test("a ?chat= launch link opens that chat once and leaves the address clean", async ({ page }) => {
+  // #9752: a tapped push notification opens Marinara at /?chat=<id>.
+  const response = await page.request.post("/api/chats", { data: { name: "Launch link chat", mode: "conversation" } });
+  expect(response.ok()).toBeTruthy();
+  const chat = (await response.json()) as { id: string };
+  const activeChatId = () =>
+    page.evaluate(async () => {
+      const { useChatStore } = await import("/src/stores/chat.store.ts" as string);
+      return useChatStore.getState().activeChatId as string | null;
+    });
+  try {
+    await page.goto(`/?chat=${chat.id}`);
+    await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
+    await expect.poll(activeChatId).toBe(chat.id);
+    await expect.poll(() => new URL(page.url()).search).toBe("");
+
+    await page.goto("/?chat=no-such-chat");
+    await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
+    await expect.poll(() => new URL(page.url()).search).toBe("");
+    expect(await activeChatId()).not.toBe("no-such-chat");
+  } finally {
+    await page.request.delete(`/api/chats/${chat.id}`).catch(() => undefined);
+  }
+});
+
+test("shell surfaces and the page backing keep their colors when canvas reads come back random", async ({ page }) => {
+  // #9791: Firefox's resistFingerprinting (and canvas blockers) return random canvas pixels, which painted
+  // the sidebar and editors a new random color on every load. WebKit can also refuse the read (#7241).
   await page.addInitScript(() => {
-    CanvasRenderingContext2D.prototype.getImageData = () => {
-      throw new DOMException("Unable to get image data from canvas", "InvalidStateError");
-    };
+    const getImageData = CanvasRenderingContext2D.prototype.getImageData;
+    CanvasRenderingContext2D.prototype.getImageData = function (this: CanvasRenderingContext2D, ...args) {
+      const image = getImageData.apply(this, args);
+      crypto.getRandomValues(image.data);
+      return image;
+    } as typeof getImageData;
   });
   await page.goto("/");
   await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
+  const html = page.locator("html");
+  const rootValue = (name: string) =>
+    html.evaluate((element, property) => getComputedStyle(element).getPropertyValue(property).trim(), name);
+  // The Dark theme's --card (#141414d9), at `share` of its opacity, over a background, rounded as the app does.
+  const cardOver = (background: readonly number[], share = 1) => {
+    const alpha = (0xd9 / 255) * share;
+    return `rgb(${background.map((channel) => Math.round(0x14 * alpha + channel * (1 - alpha))).join(", ")})`;
+  };
+  // The card over the theme's background (#050312), as the sidebar and the editors paint it.
+  const shellSurface = cardOver([0x05, 0x03, 0x12]);
+  await expect.poll(() => rootValue("--marinara-shell-surface")).toBe(shellSurface);
+  expect(await rootValue("--sidebar")).toBe(shellSurface);
+  expect(await rootValue("--marinara-editor-bg")).toBe(shellSurface);
+
   await page.evaluate(async () => {
     const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
     useUIStore.getState().saveUiStyleOverride("app", { background: "#234567" });
   });
   await expect(page.getByText("Marinara hit a recoverable UI error.")).toHaveCount(0);
-  // Without the canvas, the backing keeps the theme's own background color, unflattened.
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(35, 69, 103)");
-  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(35, 69, 103)");
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#234567");
+  // The top bar's surface (the card at 80%) over the chosen color backs the page and the browser chrome.
+  const backing = cardOver([0x23, 0x45, 0x67], 0.8);
   await expect
-    .poll(() => page.locator("html").evaluate((element) => element.style.getPropertyValue("--marinara-page-backing")))
-    .toBe("#234567");
+    .poll(() => html.evaluate((element) => element.style.getPropertyValue("--marinara-page-backing")))
+    .toBe(backing);
+  await expect(html).toHaveCSS("background-color", backing);
+  await expect(page.locator("body")).toHaveCSS("background-color", backing);
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", backing);
+  // The contrast check now runs without a canvas: the Dark theme's text (#d4d4d4) reads on #234567 at 6.7:1,
+  // so editors and fields take it too, as they already did wherever the canvas read worked.
+  await expect.poll(() => rootValue("--background")).toBe("#234567");
+});
+
+test("a custom theme's light-dark() card gives the shell surface the current mode's branch", async ({ page }) => {
+  // A detached canvas resolved light-dark() as Light in Chromium and Firefox, and WebKit refused it.
+  await page.route("**/api/themes", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: "light-dark-card",
+          name: "Light-dark card",
+          css: ":root { --card: light-dark(#abcdef, #234567); }",
+          isActive: true,
+        },
+      ],
+    }),
+  );
+  await page.goto("/");
+  await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
+  const shellSurface = () =>
+    page
+      .locator("html")
+      .evaluate((element) => getComputedStyle(element).getPropertyValue("--marinara-shell-surface").trim());
+  await expect.poll(shellSurface).toBe("rgb(35, 69, 103)");
+  await page.evaluate(async () => {
+    const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
+    useUIStore.getState().setTheme("light");
+  });
+  await expect.poll(shellSurface).toBe("rgb(171, 205, 239)");
+});
+
+test("a dark app background in Light mode leaves editors and fields on the theme's surface", async ({ page }) => {
+  // #9741: SillyTavern Light with a dark Whole app background painted editors dark under dark text.
+  await seedUIState(
+    page,
+    { theme: "light", visualTheme: "sillytavern", uiStyleOverrides: { app: { background: "#0d0830" } } },
+    "merge",
+  );
+  await page.goto("/");
+  await expect(page.locator('[data-component="AppShell"]')).toBeVisible();
+  const rootValue = (name: string) =>
+    page
+      .locator("html")
+      .evaluate((element, property) => getComputedStyle(element).getPropertyValue(property).trim(), name);
+
+  // The backdrop and the washed surfaces (Home, Professor Mari) keep the chosen color; the surfaces
+  // under the app's text keep SillyTavern Light's.
+  await expect.poll(() => rootValue("--marinara-app-background-paint")).toBe("#0d0830");
+  await expect.poll(() => rootValue("--marinara-app-background-color")).toBe("#0d0830");
+  await expect.poll(() => rootValue("--background")).toBe("#e8e8ec");
+
+  const update = (change: string) =>
+    page.evaluate(async (step) => {
+      const { useUIStore } = await import("/src/stores/ui.store.ts" as string);
+      const state = useUIStore.getState();
+      if (step === "dark") state.setTheme("dark");
+      if (step === "light") state.setTheme("light");
+      if (step === "app-text") state.saveUiStyleOverride("app", { background: "#0d0830", color: "#f4f4f5" });
+      if (step === "no-app-text") state.saveUiStyleOverride("app", { background: "#0d0830" });
+      if (step === "chrome-text") state.setChatChromeTextColor("#f4f4f5");
+    }, change);
+
+  // Dark mode's light text reads on it, so there it is the surface as before.
+  await update("dark");
+  await expect.poll(() => rootValue("--background")).toBe("#0d0830");
+
+  // In Light mode, light text the user chose makes it readable too: the Whole app part's text color...
+  await update("light");
+  await expect.poll(() => rootValue("--background")).toBe("#e8e8ec");
+  await update("app-text");
+  await expect.poll(() => rootValue("--background")).toBe("#0d0830");
+  // ...or the chrome text color that editors and libraries draw with.
+  await update("no-app-text");
+  await expect.poll(() => rootValue("--background")).toBe("#e8e8ec");
+  await update("chrome-text");
+  await expect.poll(() => rootValue("--background")).toBe("#0d0830");
 });
 
 test("mobile Roleplay releases its inactive background after a crossfade", async ({ page }, testInfo) => {
@@ -23723,7 +24037,7 @@ test("Conversation media searches match GIFs and internal presses keep the picke
         paddingInline: `${shellStyle.paddingLeft} ${shellStyle.paddingRight}`,
       };
     });
-    await mediaPicker.getByRole("button", { name: "Kaomoji", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "Kaomoji", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "Kaomoji picker" });
     await expect(picker).toBeVisible();
 
@@ -23749,7 +24063,7 @@ test("Conversation media searches match GIFs and internal presses keep the picke
     await picker.locator("[data-kaomoji-results]").dispatchEvent("pointerdown");
     await expect(mediaPicker).toBeVisible();
 
-    await mediaPicker.getByRole("button", { name: "GIFs", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "GIFs", exact: true }).click();
     const gifSearchInput = page.getByRole("textbox", { name: "Search for GIFs", exact: true });
     const gifSearchStyle = await gifSearchInput.evaluate((input) => {
       const inputStyle = getComputedStyle(input);
@@ -23829,7 +24143,7 @@ test("media pickers persist and surface recently used items", async ({ page }, t
     await mediaButton.click();
     await expect(recentEmoji.getByRole("button", { name: /test tube/i })).toBeVisible();
 
-    await mediaPicker.getByRole("button", { name: "Kaomoji", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "Kaomoji", exact: true }).click();
     const kaomojiPicker = mediaPicker.getByRole("dialog", { name: "Kaomoji picker" });
     const recentKaomoji = kaomojiPicker.locator('[data-recent-media="kaomoji"]');
     await expect(recentKaomoji).toContainText("(づ｡◕‿‿◕｡)づ");
@@ -23843,15 +24157,15 @@ test("media pickers persist and surface recently used items", async ({ page }, t
     await newKaomoji.click();
     await expect(mediaPicker).toBeHidden();
     await mediaButton.click();
-    await mediaPicker.getByRole("button", { name: "Kaomoji", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "Kaomoji", exact: true }).click();
     await expect(recentKaomoji.locator("button").first()).toContainText(newKaomojiValue!);
 
-    await mediaPicker.getByRole("button", { name: "GIFs", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "GIFs", exact: true }).click();
     const recentGifSection = mediaPicker.locator('[data-recent-media="gif"]');
     await expect(recentGifSection).toContainText("Recently used");
     await expect(recentGifSection.locator('[title="Recent GIF"]')).toBeVisible();
 
-    await mediaPicker.getByRole("button", { name: "Stickers", exact: true }).click();
+    await mediaPicker.getByRole("tab", { name: "Stickers", exact: true }).click();
     const recentStickerSection = mediaPicker.locator('[data-recent-media="sticker"]');
     await expect(recentStickerSection).toContainText("Recently used");
     await expect(recentStickerSection.locator(`[title="Send sticker:${stickerName}:"]`)).toBeVisible();
@@ -23949,24 +24263,35 @@ test("mobile topbar remains reachable while sidebars switch", async ({ page }, t
 
   const topbar = page.locator('[data-component="TopBar"]');
   const homeButton = topbar.getByTitle("Home");
-  const chatsButton = topbar.locator('[data-tour="sidebar-toggle"]');
+  const moreButton = topbar.getByRole("button", { name: "More", exact: true });
   const homeBounds = await homeButton.boundingBox();
-  const chatsBounds = await chatsButton.boundingBox();
   expect(homeBounds).not.toBeNull();
-  expect(chatsBounds).not.toBeNull();
+  // On a phone Chats leaves the bar for the first row of the More menu, above the other sidebars.
+  await expect(topbar.locator('[data-tour="sidebar-toggle"]')).toBeHidden();
   const visibleActions = topbar.locator("[data-topbar-hover-key]:visible");
-  await expect(visibleActions).toHaveCount(2);
+  await expect(visibleActions).toHaveCount(1);
   expect(
     await visibleActions.evaluateAll((elements) =>
       elements.map((element) => (element as HTMLElement).dataset.topbarHoverKey),
     ),
-  ).toEqual(["home", "chats"]);
-  await expect(topbar.getByRole("button", { name: "More", exact: true })).toBeVisible();
+  ).toEqual(["home"]);
+  await expect(moreButton).toBeVisible();
   const homeIconBounds = await homeButton.locator("svg").boundingBox();
-  const chatsIconBounds = await chatsButton.locator("svg").boundingBox();
+  const moreIconBounds = await moreButton.locator("svg").boundingBox();
   expect(homeIconBounds).not.toBeNull();
-  expect(chatsIconBounds).not.toBeNull();
-  expect(homeIconBounds!.width).toBeGreaterThan(chatsIconBounds!.width);
+  expect(moreIconBounds).not.toBeNull();
+  expect(homeIconBounds!.width).toBeGreaterThan(moreIconBounds!.width);
+  const chatsRow = page.locator('[data-component="TopbarMoreMenu"] [role="menuitem"]').first();
+  await moreButton.click();
+  await expect(chatsRow).toHaveAttribute("data-topbar-panel", "chats");
+  await expect(chatsRow).toHaveText("Chats");
+  await expect(chatsRow).not.toHaveAttribute("aria-current", "true");
+  // A brown dialogue-box icon, apart from Lorebooks' amber.
+  const chatsTile = chatsRow.locator(".mari-panel-gradient--chats");
+  await expect(chatsTile.locator("svg")).toHaveClass(/lucide-message-square-text/u);
+  await expect(chatsTile).toHaveCSS("color", "rgb(160, 113, 79)");
+  await page.keyboard.press("Escape");
+  await expect(chatsRow).toHaveCount(0);
 
   const musicDjWidget = page.locator('[data-component="SpotifyMiniPlayer.Mobile"]');
   await expect(musicDjWidget).toBeVisible();
@@ -24013,35 +24338,15 @@ test("mobile topbar remains reachable while sidebars switch", async ({ page }, t
     )
     .toBeGreaterThan(initialMusicDjPosition.x + 32);
 
-  await chatsButton.click();
+  await clickTopbarChats(page);
+  await expect(chatsRow).toHaveCount(0);
   await expect(page.locator('[data-component="TopBar"]')).toBeVisible();
   await expect(page.locator('[data-component="ChatSidebar"]')).toBeVisible();
   await expect(homeButton).toHaveAttribute("aria-pressed", "false");
-  await expect(chatsButton).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(() =>
-      chatsButton.evaluate((button) => {
-        const icon = button.querySelector("svg");
-        if (!icon) return false;
-        const styles = getComputedStyle(icon);
-        return (
-          styles.stroke === styles.color &&
-          !button.classList.contains("mari-topbar-chat-gradient-icon") &&
-          !button.classList.contains("mari-topbar-chat-gradient-hover")
-        );
-      }),
-    )
-    .toBe(true);
-  await chatsButton.dblclick();
-  await expect(chatsButton).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(() =>
-      chatsButton.evaluate((button) => {
-        const icon = button.querySelector("svg");
-        return icon ? getComputedStyle(icon).stroke === getComputedStyle(icon).color : false;
-      }),
-    )
-    .toBe(true);
+  await moreButton.click();
+  await expect(chatsRow).toHaveAttribute("data-active", "true");
+  await expect(chatsRow).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
   const mobileChatSidebar = page.locator('[data-component="ChatSidebarPanel"]');
   await expect.poll(async () => (await mobileChatSidebar.boundingBox())?.x ?? Number.POSITIVE_INFINITY).toBeLessThan(1);
   await mobileChatSidebar.evaluate((element) => element.setAttribute("data-e2e-mobile-shell", "preserved"));
@@ -24051,14 +24356,15 @@ test("mobile topbar remains reachable while sidebars switch", async ({ page }, t
   await expect(swappedRightPanel).toBeVisible();
   await expect(swappedRightPanel).toHaveAttribute("data-e2e-mobile-shell", "preserved");
   await expect(homeButton).toHaveAttribute("aria-pressed", "false");
-  await topbar.getByRole("button", { name: "More", exact: true }).click();
+  await moreButton.click();
   await expect(page.locator('[role="menuitem"][data-topbar-panel="characters"]')).toHaveAttribute(
     "aria-current",
     "true",
   );
+  await expect(chatsRow).not.toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
 
-  await chatsButton.click();
+  await clickTopbarChats(page);
   await expect(mobileChatSidebar).toBeVisible();
   await expect(mobileChatSidebar).toHaveAttribute("data-e2e-mobile-shell", "preserved");
   const openMobileSidebarX = (await mobileChatSidebar.boundingBox())?.x ?? 0;
@@ -24120,12 +24426,12 @@ test("Updates shows the installed channel before checks and after a failed check
   await clickTopbarPanel(page, "settings");
   await page.getByRole("tab", { name: "Advanced" }).click();
   const channel = page.getByLabel("Release Channel");
-  await expect(channel).toHaveValue("staging");
+  await expect(channel).toHaveAttribute("data-value", "staging");
   await page.getByRole("button", { name: "Check for Updates" }).click();
   await expect(page.getByRole("button", { name: "Check for Updates" })).toBeEnabled();
-  await expect(channel).toHaveValue("staging");
-  await channel.selectOption("stable");
-  await expect(channel).toHaveValue("stable");
+  await expect(channel).toHaveAttribute("data-value", "staging");
+  await chooseOption(page, channel, "Latest Stable");
+  await expect(channel).toHaveAttribute("data-value", "stable");
 });
 
 test("clearing Roleplay trackers requires confirmation and Cancel preserves state", async ({ page, request }) => {
@@ -24146,6 +24452,8 @@ test("clearing Roleplay trackers requires confirmation and Cancel preserves stat
     const dialog = page.getByRole("dialog").filter({ hasText: "Clear all trackers for this chat?" });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    // Cancel closes the confirmation; until it is gone its own Clear Trackers button is a second match below.
+    await expect(dialog).toHaveCount(0);
     expect((await (await request.get(`/api/chats/${chat.id}/game-state`)).json()).location).toBe("Protected location");
     await openChatSettingsTool(page, "agent-activity");
     await page.getByRole("button", { name: "Clear Trackers", exact: true }).click();
@@ -24210,7 +24518,7 @@ test("mobile Docker update checks offer the selected staging image", async ({ pa
   await page.goto("/");
   await clickTopbarPanel(page, "settings");
   await page.getByRole("tab", { name: "Advanced" }).click();
-  await page.getByLabel("Release Channel").selectOption("staging");
+  await chooseOption(page, page.getByLabel("Release Channel"), "Staging/UAT");
   await page.getByRole("button", { name: "Check for Updates" }).click();
 
   await expect(page.getByText("Switch to Staging/UAT", { exact: true })).toBeVisible();
@@ -24850,9 +25158,9 @@ test("Roleplay displays a selected background when its file route is GET-only", 
     await expectBackgroundToFitRoleplaySurface();
     await clickTopbarPanel(page, "settings");
     await expectBackgroundToFitRoleplaySurface();
-    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await clickTopbarChats(page);
     await expectBackgroundToFitRoleplaySurface();
-    await page.locator('[data-tour="sidebar-toggle"]').click();
+    await clickTopbarChats(page);
     await expectBackgroundToFitRoleplaySurface();
     expect(requestedMethods).toContain("GET");
     expect(requestedMethods).not.toContain("HEAD");
@@ -24862,11 +25170,6 @@ test("Roleplay displays a selected background when its file route is GET-only", 
 });
 
 test("Background library organization works with desktop drag and touch drag", async ({ page }, testInfo) => {
-  // ponytail: Linux WebKit r2370 (Playwright 1.64.x) composites backdrop-filter slowly (microsoft/playwright#43426).
-  // From Settings > Appearance on, CI draws about one frame per 1.2 s. Each of the 30 or so clicks waits two frames
-  // for a stable box, so the test needs about 95 s; with r2359 it passed in 24-31 s. 180 s holds up to about 2.3 s
-  // per frame. Drop this once Playwright's WebKit has the fix for https://bugs.webkit.org/show_bug.cgi?id=327701.
-  if (testInfo.project.name.includes("webkit")) test.setTimeout(180_000);
   const suffix = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
   const originalFilename = `background-folder-${suffix}.gif`;
   const uploadResponse = await page.request.post("/api/backgrounds/upload", {
@@ -24936,7 +25239,12 @@ test("Background library organization works with desktop drag and touch drag", a
 
     await expect(page.getByText("Drag a background onto a folder chip to file it.")).toBeVisible();
     const sortSelect = page.getByLabel("Sort backgrounds");
-    await expect(sortSelect.locator("option")).toHaveText(["Manual order", "A-Z", "Z-A", "Newest", "Oldest"]);
+    await sortSelect.click();
+    await expect(
+      page.getByRole("dialog", { name: "Sort backgrounds", exact: true }).locator("[data-pick-row]"),
+    ).toContainText(["Manual order", "A-Z", "Z-A", "Newest", "Oldest"]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Sort backgrounds", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: /Tags \(/ }).click();
     await page.getByRole("button", { name: "smoke-folder", exact: true }).click();
 
