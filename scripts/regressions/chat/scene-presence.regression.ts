@@ -3,9 +3,9 @@ import {
   applyScenePresenceToMessageExtra,
   isScenePresenceActive,
   resolveSceneAbsentCharacterIds,
-} from "../../packages/shared/src/utils/scene-presence.js";
-import { filterPromptMessagesForCharacterAudience } from "../../packages/server/src/services/generation/prompt-message-scope.js";
-import { resolveConversationConnectedChatContext } from "../../packages/server/src/routes/generate/conversation-connected-context.js";
+} from "../../../packages/shared/src/utils/scene-presence.js";
+import { filterPromptMessagesForCharacterAudience } from "../../../packages/server/src/services/generation/prompt-message-scope.js";
+import { resolveConversationConnectedChatContext } from "../../../packages/server/src/routes/generate/conversation-connected-context.js";
 
 const members = ["ann", "bob", "cat"];
 const chat = (metadata: Record<string, unknown>, mode = "roleplay", characterIds = members) => ({
