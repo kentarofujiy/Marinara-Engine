@@ -160,6 +160,8 @@ import { useSidecarStore } from "../../stores/sidecar.store";
 import {
   GAME_GM_BUILT_IN_PROMPT_TEMPLATES,
   isAgentManifestAvailableInChatMode,
+  isScenePresenceActive,
+  resolveSceneAbsentCharacterIds,
   isAgentConfigDeleted,
   isBuiltInAgentRuntimeDisabled,
   isRetiredBuiltInAgentId,
@@ -493,6 +495,16 @@ export function ChatSettingsDrawer({
     [chatCharIds, inactiveCharacterIds],
   );
   const supportsCharacterActivityToggle = chatCharIds.length > 1 && !isGame;
+  const scenePresenceChat = {
+    mode: chatMode,
+    characterIds: chatCharIds,
+    metadata: metadata as Record<string, unknown>,
+  };
+  const scenePresenceActive = isScenePresenceActive(scenePresenceChat);
+  const sceneAbsentCharacterIds = resolveSceneAbsentCharacterIds(scenePresenceChat);
+  const manuallyAbsentCharacterIds: string[] = Array.isArray(metadata.absentCharacterIds)
+    ? metadata.absentCharacterIds.filter((id: unknown): id is string => typeof id === "string")
+    : [];
   const { data: chatBranches } = useChatGroup(chatTools ? (chat.groupId ?? null) : null);
   const branchCount = Math.max(1, chatBranches?.length ?? 0);
   const enabledSummaryCount = useMemo(
@@ -1662,6 +1674,10 @@ export function ChatSettingsDrawer({
     activeCharacterIds,
     inactiveCharacterIds,
     supportsCharacterActivityToggle,
+    scenePresenceActive,
+    sceneAbsentCharacterIds,
+    manuallyAbsentCharacterIds,
+    scenePresenceFollowsActivity: metadata.scenePresenceFollowsActivity === true,
     autoActiveCharactersMode,
     autoActiveCharacterPins,
     cardThemingControls,

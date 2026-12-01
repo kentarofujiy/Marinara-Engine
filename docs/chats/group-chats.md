@@ -80,10 +80,30 @@ Use the **Trigger Response** picker to choose a speaker. On a computer it is a b
 - **Add Turn To Prompt** is on by default. It adds a short instruction naming which character should reply.
 - **Name Prefix History** (Roleplay only) is off by default. It changes how past messages are labeled with speaker names. Leave it off unless a character keeps mixing up who said what.
 - **Others' Public Faces** (Roleplay only) is off by default. Each character gets only its own character card, so it knows the others only from the chat. Turn this on to add the other active characters' **Public Face** text to each character's turn: what anyone in the scene could know about them, without their secrets. Characters with an empty Public Face, and inactive characters, are left out. To write one, see [Card tab](../characters/creating-and-editing-characters.md#card-tab).
+- **Scene Presence** (Roleplay only) is off by default. See [Keeping absent characters out of the loop](#keeping-absent-characters-out-of-the-loop).
 
 In Roleplay Individual mode, each character's turn sends only its own character card, with its Example Dialogue, Depth Prompt, and Post-History Instructions. The lorebook entries that apply to that character, the Author's Note, and preset sections stay whole, even when they describe another character, so use them for what every character should know. To give the characters another member's card, put that member's card ID macro in a preset section. This needs a chat with a prompt preset. See [Reference another card by its ID](../prompts/macros.md#reference-another-card-by-its-id).
 
 In Conversation Individual mode, each turn also leaves out text marked as another character's, such as a lorebook entry wrapped in `<Bob>` tags, and copies of another character's card text.
+
+### Keeping absent characters out of the loop
+
+**Scene Presence** stops characters from knowing about scenes they were not part of. It works only in **Individual** mode, where each character gets their own reply.
+
+Turn on **Scene Presence** in the **Group Chat** section. A door icon then appears on each member row in the **Characters** section.
+
+- Click the open door to send a character out of the scene. The tooltip reads **Send out of the scene**.
+- Click the closed door to bring them back. The tooltip reads **Bring into the scene**.
+
+Every new message is automatically hidden from characters who are out of the scene, as if you had used **Hide from AI** on it for those characters. Nothing changes for messages that already exist. When a character comes back, they see new messages again, but the ones from while they were away stay hidden from them. You can still change any single message with its **Hide from AI** button.
+
+Turn on **Disabled Characters Leave the Scene** to also treat characters disabled with the eye icon as out of the scene. Bringing a disabled character back into the scene also enables them.
+
+When you add a new character to a chat that already has messages, their memory of the chat starts at the next message. They do not see anything from before they joined.
+
+Branches and imported chats keep the visibility their messages already had. Scene Presence does not change them.
+
+A Conversation chat [connected](connected-chats.md) to this Roleplay follows the same visibility, so an absent character cannot learn about the scene there either.
 
 ### Scenario Override (Roleplay)
 
@@ -104,10 +124,12 @@ Turn on **Character Exchanges** in **Chat Settings → Autonomous Messaging** to
 | **Add Turn To Prompt** | Individual | On |
 | **Name Prefix History** | Roleplay, Individual | Off |
 | **Others' Public Faces** | Roleplay, Individual | Off |
+| **Scene Presence** | Roleplay, Individual | Off |
+| **Disabled Characters Leave the Scene** | Roleplay, Individual, Scene Presence on | Off |
 | **Scenario Override** | Roleplay | Empty |
 | **Character Exchanges** | Conversation, Autonomous Messaging | Off |
 
-Settings profiles save these, except **Scenario Override** and automation pins. See [Settings Profiles](settings-profiles.md).
+Settings profiles save these, except **Scenario Override**, automation pins, and which characters are out of the scene. See [Settings Profiles](settings-profiles.md).
 
 ## Reference
 

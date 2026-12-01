@@ -11,6 +11,8 @@ A link joins one Conversation to one Roleplay or Game chat. Each chat can have o
 - The Conversation reads the linked story chat's recent messages automatically, on every turn.
 - The story chat does not read the Conversation back. Characters pass information the other way with tags, described below.
 
+The Conversation only reads story messages its characters are allowed to see. Messages hidden with **Hide from AI** are left out. Roleplay messages hidden from a character, including those hidden by [Scene Presence](group-chats.md#keeping-absent-characters-out-of-the-loop), are left out for that character. In an **Individual** group Conversation, each character reads only the story they were allowed to see. In a **Grouped** Conversation, all characters share one reply, so a message hidden from any of them is left out for all. Per-character hiding only applies when the Conversation uses the same character cards as the Roleplay.
+
 ## Linking a Conversation to a Roleplay or Game chat
 
 Before you start: have both chats ready. See [Managing Your Chat List](managing-chats.md).

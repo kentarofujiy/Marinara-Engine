@@ -11,7 +11,7 @@ import { showAlertDialog } from "../../../lib/app-dialogs";
 import { useState, useRef } from "react";
 import { useTouchFolderDrag } from "../../../hooks/use-touch-folder-drag";
 import { insertLibraryItems } from "../../../lib/library-order";
-import { Users, Pin, EyeOff, Eye, UserPlus, Pencil, Trash2, Plus } from "lucide-react";
+import { Users, Pin, EyeOff, Eye, DoorOpen, DoorClosed, UserPlus, Pencil, Trash2, Plus } from "lucide-react";
 import { cn, getAvatarCropStyle } from "../../../lib/utils";
 import { useUIStore } from "../../../stores/ui.store";
 import { CharacterSelect } from "../../../components/characters/CharacterSelect";
@@ -28,6 +28,14 @@ interface CharactersSectionProps {
   activeCharacterIds: string[];
   inactiveCharacterIds: string[];
   supportsCharacterActivityToggle: boolean;
+  /** Individual-mode Roleplay: show per-character door buttons that send members out of / into the scene. */
+  scenePresenceActive: boolean;
+  /** Members currently out of the scene (includes activity-derived absences when the chat follows activity). */
+  sceneAbsentCharacterIds: string[];
+  /** Members explicitly sent out of the scene by hand. */
+  manuallyAbsentCharacterIds: string[];
+  /** When true, members disabled in the chat also count as out of the scene. */
+  scenePresenceFollowsActivity: boolean;
   autoActiveCharactersMode: AutoActiveCharactersMode;
   autoActiveCharacterPins: string[];
   cardThemingControls: React.ReactNode;
@@ -61,6 +69,10 @@ export function CharactersSection({
   activeCharacterIds,
   inactiveCharacterIds,
   supportsCharacterActivityToggle,
+  scenePresenceActive,
+  sceneAbsentCharacterIds,
+  manuallyAbsentCharacterIds,
+  scenePresenceFollowsActivity,
   autoActiveCharactersMode,
   autoActiveCharacterPins,
   cardThemingControls,
@@ -114,6 +126,25 @@ export function CharactersSection({
       ...(autoActiveCharactersMode !== "off" && !autoActiveCharacterPins.includes(charId)
         ? { autoActiveCharacterPins: [...autoActiveCharacterPins, charId] }
         : {}),
+    });
+  };
+
+  const toggleScenePresence = (charId: string) => {
+    if (!scenePresenceActive) return;
+    if (scenePresenceFollowsActivity && inactiveCharacterIds.includes(charId)) {
+      // Disabled members are out of the scene by rule; bringing one back means enabling them too.
+      updateMeta.mutate({
+        id: chat.id,
+        inactiveCharacterIds: inactiveCharacterIds.filter((id) => id !== charId),
+        absentCharacterIds: manuallyAbsentCharacterIds.filter((id) => id !== charId),
+      });
+      return;
+    }
+    updateMeta.mutate({
+      id: chat.id,
+      absentCharacterIds: manuallyAbsentCharacterIds.includes(charId)
+        ? manuallyAbsentCharacterIds.filter((id) => id !== charId)
+        : [...manuallyAbsentCharacterIds, charId],
     });
   };
 
@@ -230,6 +261,33 @@ export function CharactersSection({
                       }
                     >
                       <Pin size="0.6875rem" />
+                    </button>
+                  )}
+                  {scenePresenceActive && (
+                    <button
+                      type="button"
+                      onClick={() => toggleScenePresence(c.id)}
+                      className={cn(
+                        "flex h-5 w-5 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
+                        !sceneAbsentCharacterIds.includes(c.id) && "text-[var(--primary)]",
+                      )}
+                      aria-pressed={!sceneAbsentCharacterIds.includes(c.id)}
+                      title={
+                        sceneAbsentCharacterIds.includes(c.id)
+                          ? localizeUi("ui.chat.chatsettingsdrawer.scenePresenceBringIntoScene")
+                          : localizeUi("ui.chat.chatsettingsdrawer.scenePresenceSendOutOfScene")
+                      }
+                      aria-label={
+                        sceneAbsentCharacterIds.includes(c.id)
+                          ? localizeUi("ui.chat.chatsettingsdrawer.scenePresenceBringIntoScene")
+                          : localizeUi("ui.chat.chatsettingsdrawer.scenePresenceSendOutOfScene")
+                      }
+                    >
+                      {sceneAbsentCharacterIds.includes(c.id) ? (
+                        <DoorClosed size="0.6875rem" />
+                      ) : (
+                        <DoorOpen size="0.6875rem" />
+                      )}
                     </button>
                   )}
                   {supportsCharacterActivityToggle && (

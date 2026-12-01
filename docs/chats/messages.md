@@ -102,6 +102,8 @@ If the last message is yours and the input box is empty, **Send** retries instea
 
 Click **Hide from AI** to keep a message out of the prompt on later turns. The message stays visible to you with a **Hidden from AI** label. Click **Unhide from AI** to send it again.
 
+In an Individual-mode Roleplay group chat, **Scene Presence** can hide new messages from absent characters for you. See [Keeping absent characters out of the loop](group-chats.md#keeping-absent-characters-out-of-the-loop).
+
 In a Roleplay group chat, **Hide from AI** opens an avatar chooser. Pick the group avatar to hide the message from everyone, or pick one or more characters to hide it only from them. A crossed-eye marker on the message shows who cannot see it. In a one-character chat, the button hides or unhides directly.
 
 If you hide a message from one character, they still receive a whisper in it, but none of the rest. Hiding from everyone removes the whispers too. See [Whispers and secrets](../roleplay/getting-started.md#whispers-and-secrets).

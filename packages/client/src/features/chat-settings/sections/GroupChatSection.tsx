@@ -268,6 +268,38 @@ export function GroupChatSection({
             )}
             labelClassName="text-[0.6875rem] font-medium"
           />
+          {isRoleplayMode && (
+            <SettingsSwitch
+              label={localizeUi("ui.chat.chatsettingsdrawer.scenePresence")}
+              description={localizeUi("ui.chat.chatsettingsdrawer.scenePresenceDescription")}
+              checked={metadata.scenePresenceEnabled === true}
+              onChange={(checked) => updateMeta.mutate({ id: chat.id, scenePresenceEnabled: checked })}
+              labelPosition="start"
+              className={cn(
+                "justify-between rounded-md px-3 py-2.5 text-left",
+                metadata.scenePresenceEnabled === true
+                  ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                  : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+              )}
+              labelClassName="text-[0.6875rem] font-medium"
+            />
+          )}
+          {isRoleplayMode && metadata.scenePresenceEnabled === true && (
+            <SettingsSwitch
+              label={localizeUi("ui.chat.chatsettingsdrawer.scenePresenceFollowsActivity")}
+              description={localizeUi("ui.chat.chatsettingsdrawer.scenePresenceFollowsActivityDescription")}
+              checked={metadata.scenePresenceFollowsActivity === true}
+              onChange={(checked) => updateMeta.mutate({ id: chat.id, scenePresenceFollowsActivity: checked })}
+              labelPosition="start"
+              className={cn(
+                "justify-between rounded-md px-3 py-2.5 text-left",
+                metadata.scenePresenceFollowsActivity === true
+                  ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                  : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+              )}
+              labelClassName="text-[0.6875rem] font-medium"
+            />
+          )}
           {!isConversation && (
             <SettingsSwitch
               label={localizeUi("ui.chat.chatsettingsdrawer.namePrefixHistory")}
