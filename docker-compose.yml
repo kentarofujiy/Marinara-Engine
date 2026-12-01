@@ -3,7 +3,7 @@
 # ──────────────────────────────────────────────
 services:
   marinara:
-    # Use the pre-built image from GHC
+    # Use the pre-built image from GHCR
     image: ghcr.io/pasta-devs/marinara-engine:latest
     init: true
     ports:
