@@ -8,6 +8,7 @@ import { useTranslation, useTranslation as useUiTranslation } from "react-i18nex
 import { toast } from "sonner";
 import { ChatBranchesPanel } from "./ChatBranchesPanel";
 import { ChatMessageSearch } from "./ChatMessageSearch";
+import { ChatSettingsFind } from "./ChatSettingsFind";
 import { ChatWindowFavoriteButton } from "./ChatWindowFavoriteButton";
 import { listCombatStyles, resolveCombatStyle } from "../../components/game/combat-styles";
 import { AgentActivitySection } from "../../components/agents/AgentActivitySection";
@@ -1128,8 +1129,6 @@ export function ChatSettingsDrawer({
     updateChat.mutate({ id: chat.id, connectionId });
   };
 
-  const [editingName, setEditingName] = useState(false);
-  const [nameVal, setNameVal] = useState(chat.name);
   const [showCharPicker, setShowCharPicker] = useState(false);
   const [showPersonaPicker, setShowPersonaPicker] = useState(false);
   const [showSummariesModal, setShowSummariesModal] = useState(false);
@@ -1362,8 +1361,6 @@ export function ChatSettingsDrawer({
     continueAddedCardGreeting(onboardingQuestionsCharacterId);
     setOnboardingQuestionsCharacterId(null);
   }, [continueAddedCardGreeting, onboardingQuestionsCharacterId]);
-  const [scenePromptExpanded, setScenePromptExpanded] = useState(false);
-  const [scenePromptDraft, setScenePromptDraft] = useState(metadata.sceneSystemPrompt ?? "");
   const [gameSpecialInstructionsDraft, setGameSpecialInstructionsDraft] = useState(
     (metadata.gameSpecialInstructions as string) ?? "",
   );
@@ -1457,13 +1454,6 @@ export function ChatSettingsDrawer({
     // A modeless editor must not silently retarget another chat's profile.
     setProfileBuilder(null);
   }, [chat.id]);
-
-  const saveName = () => {
-    if (nameVal.trim() && nameVal !== chat.name) {
-      updateChat.mutate({ id: chat.id, name: nameVal.trim() });
-    }
-    setEditingName(false);
-  };
 
   const agentRenderers = createAgentSettingsRenderers(chatAgents, {
     chat,
@@ -1779,6 +1769,9 @@ export function ChatSettingsDrawer({
             "@container flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-[calc(1rem+var(--mari-safe-area-inset-bottom,env(safe-area-inset-bottom)))]",
           )}
         >
+          {/* Search this chat's settings, and the sections pinned to Quick Access (#9955). */}
+          <ChatSettingsFind mode={chatMode} />
+
           {/* Settings profile bar — hidden in Game Mode. Scene chats keep it, but scene instructions stay chat-owned. */}
           {modeSettingsSurfaces.showSettingsProfiles && (
             <SettingsProfilesSection
@@ -1817,17 +1810,13 @@ export function ChatSettingsDrawer({
             />
           )}
 
+          {/* Sections that seed a draft once from this chat's text are keyed by the chat, so switching chats never
+              carries one chat's draft into the next (#9967). Sibling keys must differ, so each names its section. */}
           <ChatNameSection
+            key={`chat-name:${chat.id}`}
             chatId={chat.id}
             chatName={chat.name}
-            editingName={editingName}
-            nameValue={nameVal}
-            onBeginEdit={() => {
-              setNameVal(chat.name);
-              setEditingName(true);
-            }}
-            onNameValueChange={setNameVal}
-            onSaveName={saveName}
+            onRename={(name) => updateChat.mutate({ id: chat.id, name })}
           />
 
           {chatTools && (
@@ -1999,6 +1988,7 @@ export function ChatSettingsDrawer({
 
           {/* Every existing and new multi-character chat gets this section. Missing mode metadata means Grouped. */}
           <GroupChatSection
+            key={`group-chat:${chat.id}`}
             sectionId={`${chatMode}-group-chat`}
             visible={chatCharIds.length > 1 && modeSettingsSurfaces.showGroupChatControls}
             chat={chat}
@@ -2319,12 +2309,9 @@ export function ChatSettingsDrawer({
           {/* Scene System Prompt — shown only for scene-created chats */}
           {metadata.sceneSystemPrompt && (
             <SceneInstructionsSection
-              expanded={scenePromptExpanded}
+              key={`scene-instructions:${chat.id}`}
               storedValue={metadata.sceneSystemPrompt as string}
-              value={scenePromptDraft}
               onCommit={(sceneSystemPrompt) => updateMeta.mutate({ id: chat.id, sceneSystemPrompt })}
-              onExpandedChange={setScenePromptExpanded}
-              onValueChange={setScenePromptDraft}
             />
           )}
 

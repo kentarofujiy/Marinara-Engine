@@ -30,8 +30,7 @@ import {
 import { createPortal } from "react-dom";
 import { preloadRightPanel } from "./right-panel-panels";
 import { useTranslation } from "react-i18next";
-import { MOBILE_SHELL_MEDIA_QUERY, selectSidebarShown, useUIStore } from "../../stores/ui.store";
-import { useMatchMedia } from "../../hooks/use-match-media";
+import { selectSettingsShown, selectSidebarShown, useUIStore } from "../../stores/ui.store";
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
 import { SpotifyMiniPlayer } from "../spotify/SpotifyMiniPlayer";
@@ -120,6 +119,8 @@ const TOPBAR_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-cent
 const TOPBAR_PANEL_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-all duration-200 ${TOPBAR_COARSE_TARGET_CLASS}`;
 const TOPBAR_ACTIVE_BUTTON_CLASS = "bg-[var(--accent)] shadow-sm";
 const TOPBAR_FORCE_HOVER_CLASS = "bg-[var(--accent)]";
+/** Room kept between Home and the panel buttons when the docks squeeze the top bar (#10024): its gap-2. */
+const TOPBAR_NEED_GAP_PX = 8;
 const TOPBAR_ACCENT_ICON_CLASS = "mari-topbar-accent-icon mari-accent-animated";
 const CHAT_TOPBAR_GRADIENT_ID = "mari-topbar-chats-gradient";
 const HOME_LONG_PRESS_MS = 550;
@@ -137,11 +138,15 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const closeRightPanel = useUIStore((s) => s.closeRightPanel);
   const rightPanel = useUIStore((s) => s.rightPanel);
   const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+  const settingsShown = useUIStore(selectSettingsShown);
   // Desktop only: with the sidebar docked on the left, the bar mirrors (panel buttons left, Home right).
   const sidebarOnLeft = useUIStore((s) => s.sidebarSide === "left") && !mobileTopbarNavigation;
   const activeChatId = useChatStore((s) => s.activeChatId);
   const setActiveChatId = useChatStore((s) => s.setActiveChatId);
   const closeAllDetails = useUIStore((s) => s.closeAllDetails);
+  const setHomeTab = useUIStore((s) => s.setHomeTab);
+  const homeTab = useUIStore((s) => s.homeTab);
+  const setSceneOriginFocus = useUIStore((s) => s.setSceneOriginFocus);
   const characterDetailId = useUIStore((s) => s.characterDetailId);
   const lorebookDetailId = useUIStore((s) => s.lorebookDetailId);
   const presetDetailId = useUIStore((s) => s.presetDetailId);
@@ -191,7 +196,9 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       (characterLibraryOpen && cardLibraryKind === "personas"),
   };
   const isMobileOverlayActive = mobileTopbarNavigation && (sidebarOpen || rightPanelOpen);
+  // Lit only on Home's own page: in an experience tab (Otome Hearth, another agent's), Home still takes you back.
   const isHomeActive =
+    homeTab === "home" &&
     !activeChatId &&
     !isMobileOverlayActive &&
     !characterDetailId &&
@@ -271,10 +278,22 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     window.dispatchEvent(new Event("marinara:home-professor-mari-close"));
     setActiveChatId(null);
     closeAllDetails();
+    // Home always lands on Home's own page, not on the experience tab left open there, nor on one a scene
+    // is still waiting to return to.
+    setHomeTab("home");
+    setSceneOriginFocus(null);
     if (!mobileTopbarNavigation) return;
     setSidebarOpen(false);
     closeRightPanel();
-  }, [closeAllDetails, closeRightPanel, mobileTopbarNavigation, setActiveChatId, setSidebarOpen]);
+  }, [
+    closeAllDetails,
+    closeRightPanel,
+    mobileTopbarNavigation,
+    setActiveChatId,
+    setHomeTab,
+    setSceneOriginFocus,
+    setSidebarOpen,
+  ]);
 
   const handleTopbarPointerOver = (event: ReactPointerEvent<HTMLElement>) => {
     if (!(event.target instanceof Element)) return;
@@ -293,9 +312,6 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
   // Chats shares the one sidebar with the panels, so it is shown only while no panel is open.
   const chatsActive = sidebarOpen;
-  // Phones and touch tablets keep Chats beside Home. A desktop window too narrow for the sidebar also gets the
-  // sheet (isMobileShellViewport's width check) but keeps the desktop bar, so Chats stays with the panel buttons.
-  const chatsBesideHome = useMatchMedia(MOBILE_SHELL_MEDIA_QUERY);
   const overflowItems: TopbarOverflowItem[] = [
     {
       key: "chats",
@@ -336,7 +352,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       icon: <Settings size={16} />,
       iconClassName: "mari-panel-gradient--settings text-[var(--mari-panel-gradient-start)]",
       label: localize("Settings"),
-      active: rightPanelOpen && rightPanel === "settings",
+      active: settingsShown,
       onSelect: () => handleRightPanelClick("settings"),
     },
   ];
@@ -347,7 +363,22 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     const rightNav = rightNavRef.current;
     if (!header || !leftControls || !rightNav) return;
 
+    // The width its whole row needs, Home and the panel buttons: the docks leave the app's middle at least this
+    // (#10024). 0 while it is hidden, which turns that guard off.
+    const publishNeed = () => {
+      const navWidth = rightNav.getBoundingClientRect().width;
+      const style = getComputedStyle(header);
+      const need =
+        leftControls.getBoundingClientRect().width +
+        navWidth +
+        parseFloat(style.paddingLeft) +
+        parseFloat(style.paddingRight) +
+        TOPBAR_NEED_GAP_PX;
+      useUIStore.getState().setTopbarNeed(navWidth > 0 ? Math.ceil(need) : 0);
+    };
+
     const measureSpotifyFit = () => {
+      publishNeed();
       const desktop = window.matchMedia("(min-width: 768px)").matches;
       setSpotifyDesktopViewport(desktop);
 
@@ -384,6 +415,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", measureSpotifyFit);
+      useUIStore.getState().setTopbarNeed(0);
     };
   }, []);
 
@@ -407,19 +439,18 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
   const chatsButton = (
     <button
-      key="chats"
       onClick={handleSidebarClick}
       aria-pressed={chatsActive}
       data-tour="sidebar-toggle"
       data-topbar-hover-key="chats"
       className={cn(
-        // On desktop Chats is the first of the panel buttons, since it opens in the same sidebar.
-        chatsBesideHome ? TOPBAR_BUTTON_CLASS : TOPBAR_PANEL_BUTTON_CLASS,
+        // Chats is the first of the panel buttons, since it opens in the same sidebar.
+        TOPBAR_PANEL_BUTTON_CLASS,
         // On a phone, Chats is the first row of the menu instead (overflowItems), beside the other panels.
         PHONE_OVERFLOW_HIDDEN_CLASS,
         // Hover lights the button like the other icons; only the open Chats wears the gradient.
         chatsActive
-          ? cn(TOPBAR_ACTIVE_BUTTON_CLASS, !chatsBesideHome && "mari-topbar-chat-gradient-icon")
+          ? cn(TOPBAR_ACTIVE_BUTTON_CLASS, "mari-topbar-chat-gradient-icon")
           : cn("text-[var(--muted-foreground)]", isTopbarHovered("chats") && TOPBAR_FORCE_HOVER_CLASS),
       )}
       title={localize("Chats")}
@@ -442,7 +473,6 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
   const homeButton = (
     <button
-      key="home"
       onClick={handleHomeClick}
       onPointerDown={handleHomePointerDown}
       onPointerUp={clearHomeLongPress}
@@ -506,7 +536,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           ref={leftControlsRef}
           className="mari-topbar-left-controls mari-rgb-icon-scope flex shrink-0 items-center gap-2"
         >
-          {chatsBesideHome ? [homeButton, chatsButton] : homeButton}
+          {homeButton}
         </div>
         {musicDjInstalled ? (
           <>
@@ -526,7 +556,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
         aria-label={localize("Panel navigation")}
         className="mari-topbar-panel-nav mari-rgb-icon-scope flex shrink-0 items-center justify-end gap-0.5 rounded-xl p-1 max-sm:gap-0 max-sm:p-0.5"
       >
-        {chatsBesideHome ? null : chatsButton}
+        {chatsButton}
         <button
           onClick={() => handleRightPanelClick("characters")}
           aria-pressed={isCharactersPanelActive}
@@ -592,11 +622,11 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           onClick={() => handleRightPanelClick("settings")}
           data-tour="panel-settings"
           data-topbar-hover-key="settings"
-          aria-pressed={rightPanelOpen && rightPanel === "settings"}
+          aria-pressed={settingsShown}
           className={cn(
             TOPBAR_PANEL_BUTTON_CLASS,
             PHONE_OVERFLOW_HIDDEN_CLASS,
-            rightPanelOpen && rightPanel === "settings"
+            settingsShown
               ? cn(TOPBAR_ACTIVE_BUTTON_CLASS, "text-gray-300")
               : cn(
                   "text-[var(--muted-foreground)] hover:text-gray-300",
@@ -606,7 +636,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           title={localize("Settings")}
         >
           <Settings size={15} className={TOPBAR_ACCENT_ICON_CLASS} />
-          {rightPanelOpen && rightPanel === "settings" && (
+          {settingsShown && (
             <span className="absolute -bottom-0.5 left-1/2 h-0.5 w-3 -translate-x-1/2 rounded-full bg-gradient-to-r from-gray-400 to-gray-500" />
           )}
         </button>

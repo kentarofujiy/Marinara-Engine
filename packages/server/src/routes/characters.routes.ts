@@ -38,6 +38,11 @@ import {
   resolveOpenAIGifAnimation,
   gallerySheetGrid,
   parseGallerySheetNames,
+  BUILT_IN_AGENTS,
+  DEFAULT_AGENT_PROMPT_TEMPLATE_ID,
+  getAgentPromptTemplateOptions,
+  resolveDefaultAgentPromptTemplateId,
+  mergeNegativePrompt,
 } from "@marinara-engine/shared";
 import type {
   CharacterData,
@@ -45,13 +50,17 @@ import type {
   ExportEnvelope,
   ImageAnimation,
 } from "@marinara-engine/shared";
-import {
-  createCharactersStorage,
-  withCharacterUpdateQueue,
-  type PersonaStorageRow,
-} from "../services/storage/characters.storage.js";
+import { createCharactersStorage, withCharacterUpdateQueue } from "../services/storage/characters.storage.js";
 import { createCharacterCatalog } from "../services/storage/character-catalog.js";
 import { encodePersonaCreate, encodePersonaUpdate, projectPersona } from "../services/personas/persona-projector.js";
+import { personaWriteFromEncoded } from "../services/personas/persona-card-storage.js";
+import { readCardFields } from "@marinara-engine/shared";
+import { flatPersonaRow, type PersonaCardRow } from "../services/storage/characters.storage.js";
+
+/** The REST contract stays the flat `Persona` until the client reads cards (#10015 D4). */
+function personaApi(row: PersonaCardRow) {
+  return projectPersona(flatPersonaRow(row));
+}
 import { createCharacterGalleryStorage } from "../services/storage/character-gallery.storage.js";
 import { createPersonaGalleryStorage } from "../services/storage/persona-gallery.storage.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
@@ -82,6 +91,14 @@ import { readGalleryTagPayload } from "../services/image/gallery-tag-payload.js"
 import { resolveImagePromptReviewSize } from "../services/image/image-prompt-review.js";
 import { resolveImageConnectionFallback } from "../services/generation/media-connection-fallback.js";
 import { buildAvatarPortraitLeadPrompt } from "../services/image/avatar-generation-prompt.js";
+import {
+  NOVELAI_V5_MAX_CHARACTER_PROMPTS,
+  resolveNovelAiCharacterPromptLimit,
+  sanitizeCharacterPrompts,
+  supportsNovelAiCharacterPrompts,
+} from "../services/image/character-prompts.js";
+import { createAgentsStorage } from "../services/storage/agents.storage.js";
+import { getAgentFallbackPrompt, resolveEffectiveAgentSettings } from "../services/generation/agent-resolution.js";
 import { downloadGreetingImage } from "../services/image/greeting-image-bake.js";
 import { GREETING_IMAGE_BAKE_RATE_LIMIT } from "../middleware/rate-limit.js";
 import {
@@ -132,7 +149,11 @@ import {
   resolveChatSummaryTemperatureOptions,
 } from "../services/chat-summary/connection-resolution.js";
 import { resolveBaseUrl } from "../services/generation/connection-base-url.js";
-import { cardFieldGenerationSchema, generateCardField } from "../services/generation/card-field-generation.js";
+import {
+  CARD_FIELD_OUTPUT_LIMIT,
+  cardFieldGenerationSchema,
+  generateCardField,
+} from "../services/generation/card-field-generation.js";
 import { importSTLorebook } from "../services/import/st-lorebook.importer.js";
 import { embeddedSpriteSizesAreWithinLimits, MAX_EMBEDDED_SPRITE_COUNT } from "../services/import/marinara.importer.js";
 import { readOptionalSpriteCatalog, spriteDirectory } from "../services/sprites/sprite-catalog.js";
@@ -502,6 +523,8 @@ type AvatarGenerationBody = {
   connectionId?: string;
   name?: string;
   appearance?: string;
+  /** The editor draft's negative image tags, sent only with an enabled image appearance; used for avatars only. */
+  negativeTags?: string;
   purpose?: AvatarGenerationPurpose;
   /** Sticker and emoji sheets: the names drawn, one cell each, in grid order. */
   stickers?: string[];
@@ -513,6 +536,12 @@ type AvatarGenerationBody = {
   styleProfileId?: string | null;
   debugMode?: boolean;
   promptOverrides?: AvatarGenerationPromptOverride[];
+  /**
+   * NovelAI V4+ per-character captions ({ name, prompt, negativePrompt?, position? }), as the Illustrator sends them:
+   * native on a NovelAI connection that takes them (see GET /avatar-generation/prompt-writer), else added to the
+   * prompt as "name: prompt" lines.
+   */
+  characterPrompts?: unknown[];
   /** One looping GIF drawn from the prompt alone; refused with 400 code "animation-unsupported" (see generateImage). */
   animation?: ImageAnimation;
 };
@@ -540,6 +569,13 @@ const DEFAULT_GALLERY_SHEET_NAMES = [
   "sleepy",
   "thumbs up",
 ];
+
+/** The draft's negative tags for the request's negative, for an avatar only (a sheet, cover or background is no one subject). */
+function avatarGenerationNegativeTags(body: AvatarGenerationBody, kind: string): string | undefined {
+  if (kind !== "avatar" || typeof body.negativeTags !== "string") return undefined;
+  // Uncapped like the draft's appearance: a silent cut would drop the later tags (#10009 review).
+  return mergeNegativePrompt("", body.negativeTags) || undefined;
+}
 
 function avatarGenerationPurposeInfo(purpose: AvatarGenerationBody["purpose"]) {
   switch (purpose) {
@@ -755,6 +791,11 @@ async function resolveAvatarGenerationConnection(app: FastifyInstance, body: Ava
     return { error: "Image generation connection not found or could not be decrypted" as const };
   }
   return { conn };
+}
+
+/** How many native NovelAI captions a connection takes: 0 for any connection that is not NovelAI V4+ on its own host. */
+function nativeCaptionLimit(conn: { model?: unknown; baseUrl?: unknown }): number {
+  return supportsNovelAiCharacterPrompts(conn) ? resolveNovelAiCharacterPromptLimit(String(conn.model ?? "")) : 0;
 }
 
 type ExportFormat = "native" | "compatible";
@@ -1261,11 +1302,14 @@ function buildCompatiblePersonaExport(persona: Record<string, unknown>) {
   };
 }
 
-function canonicalizePersonaForExport(persona: Record<string, unknown>): {
+function canonicalizePersonaForExport(stored: PersonaCardRow): {
   row: Record<string, unknown>;
   usesFallbackName: boolean;
 } {
-  const projected = projectPersona(persona as PersonaStorageRow);
+  // Exports keep the flat persona file shape; build it from the card.
+  const flat = flatPersonaRow(stored);
+  const persona = flat as unknown as Record<string, unknown>;
+  const projected = projectPersona(flat);
   const {
     id: _id,
     avatarPath: _avatarPath,
@@ -1574,8 +1618,10 @@ export async function charactersRoutes(app: FastifyInstance) {
       } catch (error) {
         if (controller.signal.aborted || reply.raw.destroyed) return;
         logger.error(error, "Card field generation failed");
+        const code = (error as { code?: unknown } | null)?.code;
         return reply.status(502).send({
           error: error instanceof Error ? error.message : "Card field generation failed",
+          ...(code === CARD_FIELD_OUTPUT_LIMIT ? { code } : {}),
         });
       } finally {
         reply.raw.off("close", onClose);
@@ -1755,6 +1801,45 @@ export async function charactersRoutes(app: FastifyInstance) {
     }
   });
 
+  /**
+   * What a package's image prompt writer needs to write for this connection as the Illustrator does: an Illustrator
+   * prompt mode in full, `promptModeId` when it names one ("default" is Illustration), else the one selected as the
+   * Illustrator's default (null while the Illustrator is not installed); and the native NovelAI captions the connection
+   * takes (null for any other connection). The connection's own Image prompting instructions are on GET /api/connections.
+   */
+  app.get<{ Querystring: { connectionId?: string; promptModeId?: string } }>(
+    "/avatar-generation/prompt-writer",
+    async (req, reply) => {
+      const conn = req.query.connectionId ? await connections.getById(req.query.connectionId) : null;
+      if (!conn || conn.provider !== "image_generation") {
+        return reply.status(404).send({ error: "Image generation connection not found" });
+      }
+      const limit = nativeCaptionLimit(conn);
+      let illustratorPromptMode: { id: string; name: string; promptTemplate: string } | null = null;
+      if (BUILT_IN_AGENTS.some((agent) => agent.id === "illustrator")) {
+        const config = await createAgentsStorage(app.db).getByType("illustrator");
+        const settings = resolveEffectiveAgentSettings({ agentType: "illustrator", settings: config?.settings ?? {} });
+        const options = getAgentPromptTemplateOptions({
+          promptTemplate: typeof config?.promptTemplate === "string" ? config.promptTemplate : "",
+          fallbackPromptTemplate: getAgentFallbackPrompt("illustrator", settings),
+          settings,
+        });
+        const wanted = req.query.promptModeId?.trim();
+        const selectedId =
+          wanted && options.some((entry) => entry.id === wanted)
+            ? wanted
+            : resolveDefaultAgentPromptTemplateId(settings);
+        const option =
+          options.find((entry) => entry.id === selectedId) ??
+          options.find((entry) => entry.id === DEFAULT_AGENT_PROMPT_TEMPLATE_ID);
+        if (option?.promptTemplate.trim()) {
+          illustratorPromptMode = { id: option.id, name: option.name, promptTemplate: option.promptTemplate };
+        }
+      }
+      return { illustratorPromptMode, characterPrompts: limit > 0 ? { limit } : null };
+    },
+  );
+
   app.post("/avatar-generation/preview", async (req, reply) => {
     const body = req.body as AvatarGenerationBody;
     const resolved = await resolveAvatarGenerationConnection(app, body);
@@ -1785,6 +1870,7 @@ export async function charactersRoutes(app: FastifyInstance) {
         gallerySheetUsesTransparencyTags(resolved.conn),
       ),
       userPositive: purposeInfo.kind === "avatar" ? body.appearance : undefined,
+      negativePrompt: avatarGenerationNegativeTags(body, purposeInfo.kind),
       styleProfiles: imageSettings.styleProfiles,
       styleProfileId: body.styleProfileId,
       imageDefaults,
@@ -1883,11 +1969,24 @@ export async function charactersRoutes(app: FastifyInstance) {
             seeThrough && gallerySheetUsesTransparencyTags(conn),
           ),
           userPositive: purposeInfo.kind === "avatar" ? body.appearance : undefined,
+          negativePrompt: avatarGenerationNegativeTags(body, purposeInfo.kind),
           styleProfiles: imageSettings.styleProfiles,
           styleProfileId: body.styleProfileId,
           imageDefaults,
           hardNegative: purposeInfo.hardNegative,
         });
+
+    // Any connection keeps them: generateImage sends them natively where NovelAI takes them, else as prompt lines.
+    const captionNames = (Array.isArray(body.characterPrompts) ? body.characterPrompts : []).map((entry) =>
+      entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string"
+        ? (entry as { name: string }).name.trim()
+        : "",
+    );
+    const characterPrompts = sanitizeCharacterPrompts(
+      body.characterPrompts,
+      captionNames.filter(Boolean),
+      nativeCaptionLimit(conn) || NOVELAI_V5_MAX_CHARACTER_PROMPTS,
+    );
 
     const debugOverrideEnabled = body.debugMode === true || isDebugAgentsEnabled();
     logDebugOverride(
@@ -1896,6 +1995,14 @@ export async function charactersRoutes(app: FastifyInstance) {
       body.purpose ?? "avatar",
       compiled.prompt,
     );
+    if (characterPrompts.length) {
+      logDebugOverride(
+        debugOverrideEnabled,
+        "[debug/characters/%s-generation] character prompts:\n%s",
+        body.purpose ?? "avatar",
+        JSON.stringify(characterPrompts, null, 2),
+      );
+    }
     if (compiled.negativePrompt) {
       logDebugOverride(
         debugOverrideEnabled,
@@ -1915,6 +2022,7 @@ export async function charactersRoutes(app: FastifyInstance) {
         referenceImage: referenceImages[0],
         referenceImages: referenceImages.length > 1 ? referenceImages : undefined,
         ...(body.preferReferenceOutfit === false ? { preferReferenceOutfit: false } : {}),
+        ...(characterPrompts.length ? { characterPrompts } : {}),
         imageEndpointId: conn.imageEndpointId || undefined,
         comfyWorkflow: conn.comfyuiWorkflow || undefined,
         imageDefaults,
@@ -1936,6 +2044,7 @@ export async function charactersRoutes(app: FastifyInstance) {
           negativePrompt: compiled.negativePrompt,
           connectionId: result.effectiveConnection?.connectionId ?? conn.id,
           seed: result.seed,
+          ...(characterPrompts.length ? { characterPrompts } : {}),
         }),
         width: result.width ?? width,
         height: result.height ?? height,
@@ -3103,9 +3212,9 @@ export async function charactersRoutes(app: FastifyInstance) {
           search: page.search,
           sort: page.sort,
         });
-        return { ...result, items: result.items.map(projectPersona) };
+        return { ...result, items: result.items.map(personaApi) };
       }
-      return (await storage.listPersonas()).map(projectPersona);
+      return (await storage.listPersonas()).map(personaApi);
     },
   );
 
@@ -3115,7 +3224,7 @@ export async function charactersRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/personas/:id", async (req, reply) => {
     const persona = await storage.getPersona(req.params.id);
     if (!persona) return notFound(reply, "Persona not found");
-    return projectPersona(persona);
+    return personaApi(persona);
   });
 
   app.get<{ Params: { id: string } }>("/personas/:id/versions", async (req, reply) => {
@@ -3129,7 +3238,7 @@ export async function charactersRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const restored = await storage.restorePersonaVersion(req.params.id, req.params.versionId);
       if (!restored) return notFound(reply, "Persona version not found");
-      return projectPersona(restored);
+      return personaApi(restored);
     },
   );
 
@@ -3151,7 +3260,7 @@ export async function charactersRoutes(app: FastifyInstance) {
       storage.resetPersonaVersions(req.params.id),
     );
     if (!reset) return notFound(reply, "Persona not found");
-    return projectPersona(reset);
+    return personaApi(reset);
   });
 
   app.post("/personas", async (req, reply) => {
@@ -3160,15 +3269,11 @@ export async function charactersRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: "Invalid persona payload", issues: parsed.error.issues });
     const { createdAt, updatedAt, ...input } = parsed.data;
     const { name, description, extra } = encodePersonaCreate(input);
-    const created = await storage.createPersona(
-      name,
-      description,
-      undefined,
-      extra,
-      normalizeTimestampOverrides({ createdAt, updatedAt }),
-    );
+    const created = await storage.createPersona(personaWriteFromEncoded({ ...extra, name, description }), {
+      timestampOverrides: normalizeTimestampOverrides({ createdAt, updatedAt }),
+    });
     if (!created) return reply.status(500).send({ error: "Created persona could not be loaded" });
-    return projectPersona(created);
+    return personaApi(created);
   });
 
   app.patch<{ Params: { id: string } }>("/personas/:id", async (req, reply) => {
@@ -3205,7 +3310,7 @@ export async function charactersRoutes(app: FastifyInstance) {
     if (Object.keys(body).length === 0 && !hasCharacterSheetImageId && !hasUseCharacterSheetAsReference) {
       const current = await storage.getPersona(req.params.id);
       if (!current) return notFound(reply, "Persona not found");
-      return projectPersona(current);
+      return personaApi(current);
     }
 
     const updated = await enqueueUpdate(personaUpdateQueues, req.params.id, async () => {
@@ -3222,21 +3327,28 @@ export async function charactersRoutes(app: FastifyInstance) {
             : { characterSheetImageId: null, useCharacterSheetAsReference: "false" };
       }
       if (!Object.hasOwn(body, "trackerCardColors") || completeReset) {
-        return storage.updatePersona(req.params.id, { ...encodePersonaUpdate(body), ...galleryFields }, versionOptions);
+        return storage.updatePersona(
+          req.params.id,
+          personaWriteFromEncoded({ ...encodePersonaUpdate(body), ...galleryFields }),
+          versionOptions,
+        );
       }
       const current = await storage.getPersona(req.params.id);
       if (!current) return null;
       const trackerCardColors = isTrackerCardClear(body.trackerCardColors)
-        ? buildTrackerCardPortraitClear(current.trackerCardColors)
-        : mergePersonaTrackerCardColors(current.trackerCardColors, body.trackerCardColors as Record<string, unknown>);
+        ? buildTrackerCardPortraitClear(flatPersonaRow(current).trackerCardColors)
+        : mergePersonaTrackerCardColors(
+            flatPersonaRow(current).trackerCardColors,
+            body.trackerCardColors as Record<string, unknown>,
+          );
       return storage.updatePersona(
         req.params.id,
-        { ...encodePersonaUpdate({ ...body, trackerCardColors }), ...galleryFields },
+        personaWriteFromEncoded({ ...encodePersonaUpdate({ ...body, trackerCardColors }), ...galleryFields }),
         versionOptions,
       );
     });
     if (!updated) return notFound(reply, "Persona not found");
-    return projectPersona(updated);
+    return personaApi(updated);
   });
 
   app.patch<{ Params: { id: string } }>("/personas/:id/tracker-card-colors", async (req, reply) => {
@@ -3281,16 +3393,19 @@ export async function charactersRoutes(app: FastifyInstance) {
       const current = await storage.getPersona(req.params.id);
       if (!current) return null;
       const next = paint
-        ? applyPersonaTrackerCardPaint(current.trackerCardColors, paint)
-        : normalizeTrackerCardColorConfig({ ...parseCharacterDataRecord(current.trackerCardColors), ...portrait! });
+        ? applyPersonaTrackerCardPaint(flatPersonaRow(current).trackerCardColors, paint)
+        : normalizeTrackerCardColorConfig({
+            ...parseCharacterDataRecord(flatPersonaRow(current).trackerCardColors),
+            ...portrait!,
+          });
       return storage.updatePersona(
         req.params.id,
-        { trackerCardColors: JSON.stringify(next) },
+        personaWriteFromEncoded({ trackerCardColors: JSON.stringify(next) }),
         { skipVersionSnapshot: true },
       );
     });
     if (!updated) return notFound(reply, "Persona not found");
-    return projectPersona(updated);
+    return personaApi(updated);
   });
 
   app.post<{ Params: { id: string } }>("/personas/:id/avatar", async (req, reply) => {
@@ -3317,13 +3432,15 @@ export async function charactersRoutes(app: FastifyInstance) {
       const filepath = resolveInside(avatarsDir, filename);
       await writeFile(filepath, imageBuffer);
       const updated = await enqueueUpdate(personaUpdateQueues, req.params.id, () =>
-        storage.updatePersona(req.params.id, { avatarPath, avatarCrop: "" }, { versionReason: "Avatar update" }),
+        storage.updatePersona(req.params.id, personaWriteFromEncoded({ avatarPath, avatarCrop: "" }), {
+          versionReason: "Avatar update",
+        }),
       );
       if (!updated) {
         await removeUnattachedAvatarFile({ avatarPath });
         return notFound(reply, "Persona not found");
       }
-      return projectPersona(updated);
+      return personaApi(updated);
     } catch (error) {
       await removeUnattachedAvatarFile({ avatarPath });
       throw error;
@@ -3334,10 +3451,12 @@ export async function charactersRoutes(app: FastifyInstance) {
     // ponytail: clear the card reference and retain files for frozen chat identities.
     // Reclaim them only after checking current, historical and trashed references.
     const updated = await enqueueUpdate(personaUpdateQueues, req.params.id, () =>
-      storage.updatePersona(req.params.id, { avatarPath: null, avatarCrop: "" }, { versionReason: "Avatar removal" }),
+      storage.updatePersona(req.params.id, personaWriteFromEncoded({ avatarPath: null, avatarCrop: "" }), {
+        versionReason: "Avatar removal",
+      }),
     );
     if (!updated) return notFound(reply, "Persona not found");
-    return projectPersona(updated);
+    return personaApi(updated);
   });
 
   app.put("/personas/:id/activate", async (_req, reply) =>
@@ -3407,7 +3526,8 @@ export async function charactersRoutes(app: FastifyInstance) {
     const persona = await storage.getPersona(req.params.id);
     if (!persona) return notFound(reply, "Persona not found");
 
-    const personaName = typeof persona.name === "string" && persona.name.trim() ? persona.name.trim() : "Persona";
+    const personaName =
+      typeof persona.data.name === "string" && persona.data.name.trim() ? persona.data.name.trim() : "Persona";
     const callManifest = await getConversationCallCharacterVideoManifest({
       characterId: req.params.id,
       characterName: personaName,
@@ -3519,7 +3639,8 @@ export async function charactersRoutes(app: FastifyInstance) {
       }
 
       const customClipId = clipId.slice("custom-call:".length);
-      const personaName = typeof persona.name === "string" && persona.name.trim() ? persona.name.trim() : "Persona";
+      const personaName =
+        typeof persona.data.name === "string" && persona.data.name.trim() ? persona.data.name.trim() : "Persona";
       try {
         if (clipId.startsWith("call:")) {
           const kind = parseConversationCallClipKind(clipId.slice("call:".length));
@@ -3575,7 +3696,8 @@ export async function charactersRoutes(app: FastifyInstance) {
     if (clipId.startsWith("call:")) {
       const kind = parseConversationCallClipKind(clipId.slice("call:".length));
       if (!kind) return reply.status(400).send({ error: "Invalid call clip kind" });
-      const personaName = typeof persona.name === "string" && persona.name.trim() ? persona.name.trim() : "Persona";
+      const personaName =
+        typeof persona.data.name === "string" && persona.data.name.trim() ? persona.data.name.trim() : "Persona";
       try {
         await deleteConversationCallCharacterVideoClip({
           characterId: id,
@@ -3597,7 +3719,8 @@ export async function charactersRoutes(app: FastifyInstance) {
       if (!/^[A-Za-z0-9_-]{6,80}$/.test(customClipId)) {
         return reply.status(400).send({ error: "Invalid custom clip id" });
       }
-      const personaName = typeof persona.name === "string" && persona.name.trim() ? persona.name.trim() : "Persona";
+      const personaName =
+        typeof persona.data.name === "string" && persona.data.name.trim() ? persona.data.name.trim() : "Persona";
       let deleted = false;
       try {
         deleted = await deleteConversationCallCustomVideoClip({
@@ -3746,7 +3869,8 @@ export async function charactersRoutes(app: FastifyInstance) {
     if (requestedKind && !kind) {
       return reply.status(400).send({ error: "Invalid call clip kind" });
     }
-    const personaName = typeof persona.name === "string" && persona.name.trim() ? persona.name.trim() : "Persona";
+    const personaName =
+      typeof persona.data.name === "string" && persona.data.name.trim() ? persona.data.name.trim() : "Persona";
     const label = readMultipartStringField(fields, "label") || labelFromUploadedClipFilename(data.filename);
     try {
       return await uploadConversationCallCharacterVideoClip({
@@ -3858,10 +3982,10 @@ export async function charactersRoutes(app: FastifyInstance) {
     await personaGallery.remove(imageId);
     await enqueueUpdate(personaUpdateQueues, id, async () => {
       const persona = await storage.getPersona(id);
-      if (!persona || persona.characterSheetImageId !== imageId) return persona;
+      if (!persona || readCardFields(persona.data).characterSheetImageId !== imageId) return persona;
       return storage.updatePersona(
         id,
-        { characterSheetImageId: null, useCharacterSheetAsReference: "false" },
+        personaWriteFromEncoded({ characterSheetImageId: null, useCharacterSheetAsReference: "false" }),
         { skipVersionSnapshot: true },
       );
     });
@@ -3884,13 +4008,15 @@ export async function charactersRoutes(app: FastifyInstance) {
       // The previous crop was normalized against the old image's framing, so
       // it must not carry over to the replacement avatar.
       const updated = await enqueueUpdate(personaUpdateQueues, id, () =>
-        storage.updatePersona(id, { avatarPath, avatarCrop: "" }, { versionReason: "Avatar update" }),
+        storage.updatePersona(id, personaWriteFromEncoded({ avatarPath, avatarCrop: "" }), {
+          versionReason: "Avatar update",
+        }),
       );
       if (!updated) {
         await removeUnattachedAvatarFile({ avatarPath });
         return notFound(reply, "Persona not found");
       }
-      return projectPersona(updated);
+      return personaApi(updated);
     } catch (error) {
       if (avatarPath) await removeUnattachedAvatarFile({ avatarPath });
       logger.warn(error, "Failed to set persona %s avatar from gallery image %s", id, imageId);
@@ -3953,7 +4079,7 @@ export async function charactersRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/personas/:id/duplicate", async (req, reply) => {
     const result = await storage.duplicatePersona(req.params.id);
     if (!result) return notFound(reply, "Persona not found");
-    return projectPersona(result);
+    return personaApi(result);
   });
 
   // ── Persona Export ──
@@ -3964,7 +4090,7 @@ export async function charactersRoutes(app: FastifyInstance) {
       const persona = await storage.getPersona(req.params.id);
       if (!persona) return notFound(reply, "Persona not found");
       const compatible = req.query.format === "compatible";
-      const canonical = canonicalizePersonaForExport(persona as Record<string, unknown>);
+      const canonical = canonicalizePersonaForExport(persona);
       reply.header(
         "Content-Disposition",
         `attachment; filename="${encodeURIComponent(toSafeExportName(canonical.usesFallbackName ? "" : String(canonical.row.name), "unnamed-persona"))}.${compatible ? "json" : "marinara.json"}"`,
@@ -3993,7 +4119,7 @@ export async function charactersRoutes(app: FastifyInstance) {
     // Each file, and each image inside it, is read only as the ZIP is sent (#7115).
     const files = (async function* () {
       for (const [index, persona] of personas.entries()) {
-        const canonical = canonicalizePersonaForExport(persona as Record<string, unknown>);
+        const canonical = canonicalizePersonaForExport(persona);
         yield {
           stem: toSafeExportName(
             canonical.usesFallbackName ? "" : String(canonical.row.name),

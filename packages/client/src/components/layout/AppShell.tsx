@@ -7,6 +7,8 @@ import { DelayedFallback } from "../ui/DelayedFallback";
 import { ChatSidebar } from "./ChatSidebar";
 import { TopBar } from "./TopBar";
 import { GlobalOmnibar } from "./GlobalOmnibarHost";
+import { PanelFloatHosts } from "./PanelFloatHosts";
+import { PanelHomes } from "./PanelHome";
 import { SpotifyMobileWidget } from "../spotify/SpotifyMiniPlayer";
 import { YouTubeMobileWidget } from "../chat/YouTubePlayer";
 import { LocalMusicMobileWidget } from "../chat/LocalMusicPlayer";
@@ -26,7 +28,7 @@ import { useDiscardNewChatSetup } from "../../hooks/use-discard-new-chat-setup";
 import { useChatStore } from "../../stores/chat.store";
 import { useDialogStore } from "../../stores/dialog.store";
 import { useBackgroundAutonomousPolling } from "../../hooks/use-background-autonomous";
-import { useClearAutonomousUnread, useUpdateChatMetadata } from "../../hooks/use-chats";
+import { useChat, useClearAutonomousUnread, useUpdateChatMetadata } from "../../hooks/use-chats";
 import { lorebookKeys } from "../../hooks/use-lorebooks";
 import { useIdleDetection } from "../../hooks/use-idle-detection";
 import { dispatchChatVisualViewportChange } from "../../hooks/use-visual-viewport-chat-bottom";
@@ -41,6 +43,7 @@ import { showConfirmDialog } from "../../lib/app-dialogs";
 import { isIosWebKitBrowser } from "../../lib/generation-stream-policy";
 import { isTypingTarget } from "../../lib/keyboard-shortcuts";
 import { cn } from "../../lib/utils";
+import { floatDockInsets, floatDockOrder } from "../../lib/snap-dock-layout";
 import { parseChatMetadata } from "../../lib/chat-display";
 import { openGlobalSearch } from "../../lib/chat-insights";
 import { requestChatSummaryOpen } from "../../lib/chat-floating-ui-events";
@@ -139,8 +142,9 @@ const TOP_BAR_SELECTOR = '[data-component="TopBar"]';
 // Below the TopBar, whose height a sideways phone shortens (--mari-topbar-height in globals.css).
 const MOBILE_SHELL_PANEL_TOP_CLASS = "top-[calc(env(safe-area-inset-top)_+_var(--mari-topbar-height,3rem))]";
 // Phone sheets fill the width the shell has: a phone turned sideways keeps its camera insets clear.
-// Overlay sheets keep out of the camera side and of Prof. Mari's side dock (#9818: she docks from 1024px, where a wide
-// sidebar setting already switches the shell to this layout). AppShell sets --mari-dock-left/right while she is docked.
+// Overlay sheets keep out of the camera side and of docked floating windows (#9818, #10004: they dock from 1024px,
+// where a wide sidebar setting already switches the shell to this layout). AppShell sets --mari-dock-left/right
+// while a window is docked.
 const MOBILE_SHELL_INSET_LEFT = "calc(var(--mari-shell-inset-left) + var(--mari-dock-left, 0px))";
 const MOBILE_SHELL_INSET_RIGHT = "calc(var(--mari-shell-inset-right) + var(--mari-dock-right, 0px))";
 const MOBILE_SHELL_PANEL_X_CLASS =
@@ -508,7 +512,7 @@ export function AppShell({
   const setSidebarWidth = useUIStore((s) => s.setSidebarWidth);
   const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
   const sidebarSide = useUIStore((s) => s.sidebarSide);
-  const mariFloatDock = useUIStore((s) => s.mariFloatDock);
+  const floatDocks = useUIStore((s) => s.floatDocks);
   const sharedSidebarWidth = useUIStore(selectSharedSidebarWidth);
   const setRightPanelWidth = useUIStore((s) => s.setRightPanelWidth);
   const closeRightPanel = useUIStore((s) => s.closeRightPanel);
@@ -655,21 +659,20 @@ export function AppShell({
   }, [rightPanelEverOpened]);
 
   const desktopReservedSidebarWidth = desktopSidebarOpen ? liveSidebarWidth : 0;
-  // #9818: Prof. Mari docked at a side is a third sidebar, outermost: the app makes room for her.
-  // Reserved in the overlay shell too: she can dock from 1024px, where a wide sidebar setting already switches the
-  // shell to its phone layout.
-  const mariDockLeft = mariFloatDock?.side === "left" ? mariFloatDock.width : 0;
-  const mariDockRight = mariFloatDock?.side === "right" ? mariFloatDock.width : 0;
-  /** Prof. Mari docked outside the sidebar on its side: the sidebar and its resize handle start after her. */
-  const mariDockSameSide = sidebarOnLeft ? mariDockLeft : mariDockRight;
-  const desktopCenterWidth = Math.max(0, viewportWidth - desktopReservedSidebarWidth - mariDockLeft - mariDockRight);
+  // #9818, #10004: a floating window docked at a side (Prof. Mari) is another sidebar, outside the real one: the app
+  // makes room for it. Reserved in the overlay shell too: windows dock from 1024px, where a wide sidebar setting
+  // already switches the shell to its phone layout.
+  const { left: floatDockLeft, right: floatDockRight } = floatDockInsets(floatDocks);
+  /** Docks outside the sidebar on its side: the sidebar and its resize handle start after them. */
+  const floatDockSameSide = sidebarOnLeft ? floatDockLeft : floatDockRight;
+  const desktopCenterWidth = Math.max(0, viewportWidth - desktopReservedSidebarWidth - floatDockLeft - floatDockRight);
   const centerSqueezedByPanels =
     !isMobile &&
-    (desktopSidebarOpen || mariDockLeft + mariDockRight > 0) &&
+    (desktopSidebarOpen || floatDockLeft + floatDockRight > 0) &&
     viewportWidth > 0 &&
     desktopCenterWidth < CENTER_COMPACT_WIDTH;
-  const chatUiInsetLeft = (sidebarOnLeft ? Math.round(desktopReservedSidebarWidth) : 0) + mariDockLeft;
-  const chatUiInsetRight = (sidebarOnLeft ? 0 : Math.round(desktopReservedSidebarWidth)) + mariDockRight;
+  const chatUiInsetLeft = (sidebarOnLeft ? Math.round(desktopReservedSidebarWidth) : 0) + floatDockLeft;
+  const chatUiInsetRight = (sidebarOnLeft ? 0 : Math.round(desktopReservedSidebarWidth)) + floatDockRight;
 
   const chatUiInsetPublishedRef = useRef(false);
   useLayoutEffect(() => {
@@ -812,6 +815,12 @@ export function AppShell({
     },
     [activeChatId, discardNewChatSetup, localizeUi],
   );
+  // The store follows the open chat here, not in ChatArea: on desktop an editor or agent page replaces ChatArea, and a
+  // page opened before its lazy chunk mounted, or restored by a reload, would otherwise never get the chat (#9968).
+  const { data: activeChatDetail } = useChat(activeChatId);
+  useEffect(() => {
+    if (activeChatDetail) useChatStore.getState().setActiveChat(activeChatDetail);
+  }, [activeChatDetail]);
   const activeChat = useChatStore((s) => s.activeChat);
   const clearUnread = useChatStore((s) => s.clearUnread);
   const { mutate: clearAutonomousUnread, isPending: isClearingAutonomousUnread } = useClearAutonomousUnread();
@@ -912,7 +921,7 @@ export function AppShell({
 
       const onMove = (moveEvent: MouseEvent) => {
         const nextWidth = clampWidth(
-          (sidebarOnLeft ? moveEvent.clientX : window.innerWidth - moveEvent.clientX) - mariDockSameSide,
+          (sidebarOnLeft ? moveEvent.clientX : window.innerWidth - moveEvent.clientX) - floatDockSameSide,
           SHARED_SIDEBAR_WIDTH_MIN,
           SHARED_SIDEBAR_WIDTH_MAX,
         );
@@ -939,7 +948,7 @@ export function AppShell({
       window.addEventListener("mouseup", finishResize);
       window.addEventListener("blur", finishResize);
     },
-    [mariDockSameSide, setRightPanelWidth, setSidebarWidth, sharedSidebarWidth, shellOverlayMode, sidebarOnLeft],
+    [floatDockSameSide, setRightPanelWidth, setSidebarWidth, sharedSidebarWidth, shellOverlayMode, sidebarOnLeft],
   );
 
   const adjustSidebarWidth = useCallback(
@@ -1455,8 +1464,11 @@ export function AppShell({
         showAmbientDecor && "retro-scanlines noise-bg geometric-grid",
       )}
       style={
-        mariDockLeft || mariDockRight
-          ? ({ "--mari-dock-left": `${mariDockLeft}px`, "--mari-dock-right": `${mariDockRight}px` } as CSSProperties)
+        floatDockLeft || floatDockRight
+          ? ({
+              "--mari-dock-left": `${floatDockLeft}px`,
+              "--mari-dock-right": `${floatDockRight}px`,
+            } as CSSProperties)
           : undefined
       }
     >
@@ -1767,8 +1779,8 @@ export function AppShell({
           className="absolute inset-y-0 z-40 hidden w-1 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--primary)]/30 focus-visible:bg-[var(--primary)]/40 focus-visible:outline-none md:block"
           style={
             sidebarOnLeft
-              ? { left: mariDockSameSide + (desktopSidebarOpen ? liveSidebarWidth : 0) }
-              : { right: mariDockSameSide + (desktopSidebarOpen ? Math.max(0, liveSidebarWidth - 4) : 0) }
+              ? { left: floatDockSameSide + (desktopSidebarOpen ? liveSidebarWidth : 0) }
+              : { right: floatDockSameSide + (desktopSidebarOpen ? Math.max(0, liveSidebarWidth - 4) : 0) }
           }
         />
       )}
@@ -1805,14 +1817,21 @@ export function AppShell({
           <OnboardingTutorial />
         </Suspense>
       )}
-      {/* Room for Prof. Mari docked at a side (#9818); the omnibar draws her window over it. Outermost on its side,
-          so where she sits never depends on the sidebar. use-mari-float resizes it by hand during a drag. */}
-      <div
-        aria-hidden="true"
-        data-component="MariDockSpace"
-        className="mari-dock-space shrink-0"
-        style={{ width: mariDockLeft || mariDockRight, order: mariDockLeft ? -2 : 1 }}
-      />
+      {/* Room for each floating window docked at a side (#9818, #10004); the window is drawn over it (Prof. Mari by
+          the omnibar). Outside the sidebar, outermost first (FLOAT_DOCK_ORDER), so where a dock sits never depends
+          on the sidebar. The window's own drag resizes its room by hand (floatDockSpace). */}
+      {Object.entries(floatDocks).map(([id, dock]) => (
+        <div
+          key={id}
+          aria-hidden="true"
+          data-component="FloatDockSpace"
+          data-dock-id={id}
+          className="mari-dock-space shrink-0"
+          style={{ width: dock.width, order: floatDockOrder(floatDocks, id) }}
+        />
+      ))}
+      <PanelFloatHosts />
+      <PanelHomes />
       <GlobalOmnibar />
       <div data-component="MobileMusicWidgetLayer" className="contents">
         {isMobile && musicDjInstalled ? (
