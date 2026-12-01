@@ -276,6 +276,7 @@ export * from "./utils/sprite-labels.js";
 export * from "./utils/expression-keywords.js";
 export * from "./utils/managed-generation-parameters.js";
 export * from "./utils/conversation-presence.js";
+export * from "./utils/scene-presence.js";
 export * from "./utils/merged-avatar-roster.js";
 export * from "./utils/avatar-crop.js";
 export * from "./utils/avatar-humanoid-bones.js";
